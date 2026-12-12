@@ -20,7 +20,7 @@
 namespace phys {
 
 // 加载内嵌驱动（服务名可改；需要管理员权限）
-bool LoadDriver(const char* service = "DirectXCache");
+bool LoadDriver(const char* service = "CR3Driver");
 bool Loaded();
 
 // 附加：PM_GetPid → PM_Attach → PM_GetMainModuleBase → MZ 自检
