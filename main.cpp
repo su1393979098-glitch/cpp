@@ -199,7 +199,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     const float dpi = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
     LoadFonts(dpi);
 
-    Theme::ApplyTheme();
+    ApplyTheme();
     ImGui::GetStyle().WindowPadding = ImVec2(16, 14);
     ImGui::GetStyle().ItemSpacing = ImVec2(9, 7);
 
