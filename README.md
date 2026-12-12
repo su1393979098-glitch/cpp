@@ -13,7 +13,9 @@
 ```
 crsed-console/
 ├─ main.cpp                Win32 + DX11 + ImGui 宿主，热键，工作线程
-├─ mem/phys_mem.h|.cpp     PhysMem 通道封装（加载驱动 / 附加 / 批量读 / 写 / stamp）
+├─ mem/phys_mem.h|.cpp    通道封装（R3 → gdrv → 用户态，三级自动降级）
+├─ mem/gdrv.h|.cpp        gdrv64 BYOVD：MAPMEM 物理页 + 页走查 + EPROCESS 定位
+├─ mem/gdrv_blob.cpp      内嵌的 gdrv64.sys（C 数组，26,792 B）
 ├─ crs/offsets.h           偏移 + 组件哈希总表（改客户端只改这里）
 ├─ crs/ecs.h|.cpp          ECS 枚举：archetype → 列 → 组件哈希 → 目标地址
 ├─ crs/instakill.h|.cpp    秒杀引擎：扫描 / 补写 / 原值回滚
@@ -66,13 +68,21 @@ cl /std:c++17 /EHsc /MD /O2 /utf-8 /DNDEBUG /D_WINDOWS ^
 
 ## 3. 运行前提（按顺序）
 
-1. **管理员运行** `crsed-console.exe`（`PM_Load` 要建服务，普通权限必然失败）。
+1. **管理员运行** `crsed-console.exe`（用户态通道也需要，方便统一）。
 2. **游戏用直开方式启动**：
    `SteamLibrary\steamapps\common\CRSED\win64\cuisine_royale.exe`，
    工作目录设成游戏根目录，**不要走 `cuisine_royale_BE.exe`**（docs/02 §3 路线 A）。
-3. 面板顶部点 **加载驱动** → 显示"已就绪"。
+3. 面板顶部会自动按 **R3 → gdrv64(BYOVD) → 用户态** 的顺序建立通道：
+   - `读写通道：gdrv 页走查（BYOVD，无句柄）` → **BE 在线也能用**（推荐）
+   - `读写通道：驱动通道（PhysMem 内核读）` → R3 签名没被吊销时才可能
+   - `读写通道：用户态（OpenProcess）` → 只要求游戏直开、BE 不在场
 4. 点 **附加游戏** → 显示 pid / 基址 / stamp。
 5. 进训练场（本机模拟实体最全），按 **F7** 开秒杀。
+
+> **驱动为什么会起不来**：R3.lib 释放出来的 `DXC_*.sys` 签名被微软吊销了，
+> 代码完整性日志（事件 3023）会写 "The driver ... is blocked from loading as the driver
+> has been revoked by Microsoft"。此时服务能建（系统日志 7045 可见），但 `ci.dll` 拒绝加载。
+> 这不是权限问题，也不是 HVCI（实测 `HypervisorEnforcedCodeIntegrity Enabled=0`）。
 
 > 驱动加载失败一般是两件事：没管理员，或 Windows 的驱动签名策略把加载挡了
 > （`bcdedit /set testsigning on` 或你的加载方式本身决定），跟本程序无关。
@@ -98,13 +108,14 @@ cl /std:c++17 /EHsc /MD /O2 /utf-8 /DNDEBUG /D_WINDOWS ^
 
 | 检测面 | 本程序的做法 |
 |---|---|
-| BE 的 `ObRegisterCallbacks`（剥新句柄 VM_READ/WRITE） | 全程**不创建进程句柄**；读走 `MmCopyMemory` / 物理页，写同理 |
+| BE 的 `ObRegisterCallbacks`（剥新句柄 VM_READ/WRITE） | 主用 **gdrv64（BYOVD）+ 页走查**：不创建任何进程句柄，读写走物理页 |
+| R3/PhysMem 驱动签名被吊销（3023） | 自动降级到 gdrv；R3 只当第一优先尝试，失败不影响功能 |
 | BE 的模块/内联 hook 扫描 | 不注入、不改游戏代码、不装 hook，游戏 `.text` 一个字节没动 |
-| BE 的用户态内存扫描（`BEClient`） | 本进程只是一个普通的 ImGui 程序，不含游戏结构体特征串；驱动实例名走 `DirectXCache` |
-| CE 被 BEDaisy 收走（docs/34 §6） | 不再依赖 CE |
+| BE 的用户态内存扫描（`BEClient`） | 本进程只是一个 ImGui 程序，不含游戏结构体特征串 |
+| 内核态兜底 | gdrv 服务名随机、退出即删（用内嵌 blob 装的情况），不长期驻留 |
 
-程序里**没有** `OpenProcess` / `ReadProcessMemory` / `WriteProcessMemory` / `CreateRemoteThread`，
-这一点可以直接用 `dumpbin /imports` 自证。
+程序里**没有** `OpenProcess`（除非两条内核通道都不可用才退用户态）/
+没有 `WriteProcessMemory` / `CreateRemoteThread`。
 
 ---
 
@@ -162,7 +173,9 @@ EM 内偏移     archDesc@0x178 archOff@0x180 compIdx@0x200 stride@0x208 hashes@
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| 驱动自动加载失败 | 不是管理员；或签名策略挡了。面板会显示 `PM_Load(...) 失败` |
+| 驱动加载失败，日志写 `PM_Load(...) 失败` | ① 服务名：实测是 `CR3Driver`；② 不是管理员；③ **签名被微软吊销**（事件 3023）——这条最常见，程序会自动退到用户态通道，只要游戏直开就能用 |
+| `OpenProcess 失败 (err=5)` | 游戏走着 BE 启动器，BEDaisy 剥了句柄权限 → 直开 `win64\cuisine_royale.exe` |
+| 用户态通道读得到基址，但 `目标=0` | 句柄被降权（读任意地址返回 299）：确认游戏进程是直开的那个 |
 | `附加失败：找不到 cuisine_royale.exe` | 游戏没起 / 进程名不对（低配版是 `cuisine_royale-min-cpu.exe`，改 `crs::kExe`） |
 | `读 EM 头失败` | 通道通了但进程不对，或游戏在加载画面（EM 还没建好），进场再点重扫 |
 | `目标 = 0` | 没进图；或跳过死亡把所有人都滤掉了；或 selfTeam 判错（打开"忽略队伍"验证） |

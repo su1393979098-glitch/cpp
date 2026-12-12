@@ -20,6 +20,7 @@
 
 #include "crs/instakill.h"
 #include "crs/offsets.h"
+#include "mem/gdrv.h"
 #include "mem/phys_mem.h"
 #include "ui/panel.h"
 #include "ui_theme.h"
@@ -199,6 +200,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     const float dpi = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
     LoadFonts(dpi);
 
+    // 注意：ApplyTheme() 在 ui_theme.h 里是**全局函数**（namespace Theme 在 41 行就结束了），
+    // 所以不能写 Theme::ApplyTheme()
     ApplyTheme();
     ImGui::GetStyle().WindowPadding = ImVec2(16, 14);
     ImGui::GetStyle().ItemSpacing = ImVec2(9, 7);
@@ -210,19 +213,30 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     crs::Instakill ik;
     g_ik = &ik;
 
-    ik.Log("程序启动。驱动通道：%s", phys::Loaded() ? "已就绪" : "未加载");
+    ik.Log("程序启动");
 
-    // 启动时静默尝试一次（管理员运行时会成功）
+    // 启动时静默尝试一次 R3 驱动（签名被吊销时必然失败，不影响后面走 gdrv）
     if (!phys::Loaded()) {
-        if (phys::LoadDriver()) ik.Log("驱动自动加载成功");
-        else ik.Log("驱动自动加载失败：%s（点面板上的“加载驱动”重试）", phys::LastError());
-    }
-    if (phys::Loaded() && !phys::Attached()) {
-        if (phys::Attach(crs::kExe)) {
-            ik.Log("已附加 %s：pid=%lu base=0x%llX stamp=0x%08X", crs::kExe,
-                   phys::Pid(), (unsigned long long)phys::Base(), phys::ClientStamp());
+        if (phys::LoadDriver()) {
+            ik.Log("R3 驱动加载成功：%s", phys::LastError());
         } else {
-            ik.Log("附加失败：%s（游戏进图后会自动重连）", phys::LastError());
+            ik.Log("R3 驱动不可用：%s", phys::LastError());
+            ik.Log("→ 接下来会尝试 gdrv64(BYOVD)，再不行才退用户态");
+        }
+    }
+
+    // 不管哪条通道，都试着附加；能不能读由后端决定
+    if (!phys::Attached()) {
+        if (phys::Attach(crs::kExe)) {
+            ik.Log("已附加：%s", phys::LastError());
+            if (phys::CurrentBackend() == phys::Backend::Gdrv) {
+                const gdrv::Info gi = gdrv::GetInfo();
+                ik.Log("gdrv：nt=0x%llX sysCR3=0x%llX procCR3=0x%llX base=0x%llX",
+                       (unsigned long long)gi.ntoskrnl, (unsigned long long)gi.sysCr3,
+                       (unsigned long long)gi.procCr3, (unsigned long long)gi.imageBase);
+            }
+        } else {
+            ik.Log("附加失败：%s（进图后会自动重连）", phys::LastError());
         }
     }
 
@@ -283,6 +297,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     ik.Stop();          // 关引擎 + 写回原值
     ik.RestoreAll();    // 兜底：Stop 早退时也把残留记录清干净
     ik.Log("退出，已恢复原值");
+
+    gdrv::Shutdown();   // 释放页映射缓存；若服务是我们装的会一并删掉
 
     UnregisterHotKey(hwnd, 1);
     UnregisterHotKey(hwnd, 2);

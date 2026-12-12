@@ -2,6 +2,7 @@
 
 #include "../crs/instakill.h"
 #include "../crs/offsets.h"
+#include "../mem/gdrv.h"
 #include "../mem/phys_mem.h"
 #include "../ui_theme.h"
 
@@ -75,7 +76,18 @@ void DrawPanel(crs::Instakill& ik) {
     const bool attached = phys::Attached();
     const crs::Snapshot snap = ik.Get();
 
-    Row("驱动", loaded ? "已就绪（内核读）" : "未加载", loaded ? Theme::Success : Theme::Danger);
+    // 通道路径：驱动（内核读） / 用户态（OpenProcess）
+    Row("读写通道", phys::BackendName(), attached ? Theme::Success : Theme::TextDim);
+    Row("驱动", loaded ? "可用（PhysMem 内核读）"
+                       : "不可用（签名被吊销 / 无管理员）",
+        loaded ? Theme::Success : Theme::Warning);
+
+    if (!attached) {
+        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
+        ImGui::TextWrapped("驱动起不来时程序会自动走用户态：游戏必须直开 win64\\cuisine_royale.exe，"
+                           "经 cuisine_royale_BE.exe 启动的话 BEDaisy 会把句柄权限剥掉。");
+        ImGui::PopStyleColor();
+    }
 
     if (attached) {
         char pidbuf[96];
@@ -96,6 +108,17 @@ void DrawPanel(crs::Instakill& ik) {
                           Hex(snap.selfPosAddr).c_str(),
                           snap.selfPos[0], snap.selfPos[1], snap.selfPos[2]);
             Row("本机角色", b, Theme::Text);
+        }
+
+        // gdrv 通道的底层信息（排错用）
+        if (phys::CurrentBackend() == phys::Backend::Gdrv) {
+            const gdrv::Info gi = gdrv::GetInfo();
+            char b[224];
+            std::snprintf(b, sizeof(b), "nt=0x%llX  sysCR3=0x%llX  procCR3=0x%llX",
+                          (unsigned long long)gi.ntoskrnl,
+                          (unsigned long long)gi.sysCr3,
+                          (unsigned long long)gi.procCr3);
+            Row("gdrv", b, Theme::TextDim);
         }
     } else {
         Row("进程", "未附加", Theme::Warning);
@@ -118,7 +141,7 @@ void DrawPanel(crs::Instakill& ik) {
         }
         ImGui::SameLine();
     }
-    if (loaded && attached) {
+    if (attached) {
         ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextDim));
         ImGui::Text("目标实体 %d 个 · selfTeam %d · 扫描 archetype %d · 耗时 %d ms",
                     (int)snap.targets.size(), snap.selfTeam, snap.archetypes, snap.msElapsed);

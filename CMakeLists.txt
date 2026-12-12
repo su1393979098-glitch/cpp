@@ -18,6 +18,8 @@ endif()
 add_executable(crsed-console WIN32
     main.cpp
     mem/phys_mem.cpp
+    mem/gdrv.cpp
+    mem/gdrv_blob.cpp
     crs/ecs.cpp
     crs/instakill.cpp
     ui/panel.cpp

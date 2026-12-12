@@ -62,6 +62,8 @@
   <ItemGroup>
     <ClCompile Include="main.cpp" />
     <ClCompile Include="mem\phys_mem.cpp" />
+    <ClCompile Include="mem\gdrv.cpp" />
+    <ClCompile Include="mem\gdrv_blob.cpp" />
     <ClCompile Include="crs\ecs.cpp" />
     <ClCompile Include="crs\instakill.cpp" />
     <ClCompile Include="ui\panel.cpp" />
@@ -75,6 +77,8 @@
 
   <ItemGroup>
     <ClInclude Include="mem\phys_mem.h" />
+    <ClInclude Include="mem\gdrv.h" />
+    <ClInclude Include="mem\gdrv_sys.h" />
     <ClInclude Include="crs\offsets.h" />
     <ClInclude Include="crs\ecs.h" />
     <ClInclude Include="crs\instakill.h" />

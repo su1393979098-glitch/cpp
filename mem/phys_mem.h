@@ -1,15 +1,15 @@
 // ============================================================================
-// phys_mem.h —— R3 / PhysMem 读写通道封装
+// phys_mem.h —— 内存读写通道（双后端）
 //
-// 为什么要这一层：
-//   游戏带 BattlEye。BEDaisy.sys 用 ObRegisterCallbacks 把新句柄的 VM_READ /
-//   VM_WRITE 全剥掉（docs/02 §2），所以 OpenProcess / ReadProcessMemory 这条路
-//   在对局内是死的，CE 甚至会被直接收走（docs/34 §6）。
-//   R3.lib 走的是内核物理内存（MmCopyMemory / CR3 页走查），全程不创建用户态句柄，
-//   所以 BE 的句柄回调看不到我们。
+// 后端 1：R3 / PhysMem 内核物理内存（无用户态句柄，BE 在线也能用）
+//         前提是驱动的签名有效。实测这台机器上 PM_Load 会被代码完整性拦下来：
+//         CodeIntegrity 事件 3023 "driver has been revoked by Microsoft"
+//         → 服务能建起来（7045），但 ci.dll 拒绝加载。
+// 后端 2：普通 OpenProcess + ReadProcessMemory / WriteProcessMemory
+//         驱动起不来时自动回退。代价：**游戏必须直开**（不走 cuisine_royale_BE.exe），
+//         否则 BEDaisy 会把句柄的 VM_READ/VM_WRITE 剥掉（docs/02 §2）。
 //
-// 本层只做三件事：加载驱动 → 附加进程 + 取模块基址 → 带缓存的读写。
-// 所有游戏访问必须走这里，程序里不要出现 OpenProcess / ReadProcessMemory。
+// 两个后端对上层是同一套接口，写代码时不用关心走的哪条。
 // ============================================================================
 #pragma once
 
@@ -19,21 +19,30 @@
 
 namespace phys {
 
-// 加载内嵌驱动（服务名可改；需要管理员权限）
+// 通道类型
+enum class Backend {
+    None = 0,     // 没通道
+    Driver,       // R3 / PhysMem 内核通道（签名可能被吊销，起不来）
+    Gdrv,         // gdrv64.sys（BYOVD）+ 页走查，不建任何进程句柄
+    UserMode,     // OpenProcess 用户态
+};
+
+// 驱动尝试加载（失败不致命，Attach 会自动走用户态）
 bool LoadDriver(const char* service = "CR3Driver");
 bool Loaded();
 
-// 附加：PM_GetPid → PM_Attach → PM_GetMainModuleBase → MZ 自检
+// 附加：优先后端由"驱动是否可用"决定，失败时自动切换
 bool Attach(const char* exe = "cuisine_royale.exe");
-// 掉线自动重连（游戏重启 pid 会变）；内部 2 秒节流
 bool EnsureAttached(const char* exe = "cuisine_royale.exe");
 void Detach();
 
 bool          Attached();
 unsigned long Pid();
 uint64_t      Base();
-// PE TimeDateStamp，用来核对客户端版本（本工程按 0x69EF62FE 的偏移写的）
 uint32_t      ClientStamp();
+
+Backend     CurrentBackend();
+const char* BackendName();     // 给 UI 显示
 
 bool Read(uint64_t addr, void* buf, size_t size);
 bool Write(uint64_t addr, const void* buf, size_t size);
@@ -49,8 +58,7 @@ inline bool WriteT(uint64_t addr, T v) {
     return Write(addr, &v, sizeof(T));
 }
 
-// 批量读：一次驱动往返读多段，按 64 条一组提交，失败时自动退化成逐条读。
-// 地址数上百时这是必须的（docs/34 §5：7 万次单值读会把调用方堵死）。
+// 批量读：驱动后端一次提交多段；用户态后端退化成逐条，但接口一致。
 struct BatchItem {
     uint64_t addr = 0;
     void*    buf  = nullptr;
@@ -62,7 +70,6 @@ struct BatchItem {
 };
 void ReadBatch(std::vector<BatchItem>& items);
 
-// 最近一次失败的说明（给 UI 显示）
 const char* LastError();
 
 } // namespace phys

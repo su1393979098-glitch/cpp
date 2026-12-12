@@ -264,8 +264,9 @@ void Instakill::Loop() {
 
     if (!phys::Attached()) {
         if (!phys::EnsureAttached(kExe)) { Sleep(400); return; }
-        Log("通道就绪：pid=%lu base=0x%llX stamp=0x%08X",
-            phys::Pid(), (unsigned long long)phys::Base(), phys::ClientStamp());
+        Log("通道就绪：%s pid=%lu base=0x%llX stamp=0x%08X",
+            phys::BackendName(), phys::Pid(),
+            (unsigned long long)phys::Base(), phys::ClientStamp());
         if (phys::ClientStamp() != kStamp) {
             Log("警告：客户端 stamp 0x%08X ≠ 期望 0x%08X，偏移可能已失效",
                 phys::ClientStamp(), kStamp);
