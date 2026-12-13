@@ -13,6 +13,8 @@
 #include <windows.h>
 
 #include <d3d11.h>
+#include <gdiplus.h>
+#include <vector>
 
 #include "imgui/imgui.h"
 #include "imgui/backends/imgui_impl_dx11.h"
@@ -37,6 +39,80 @@ static ID3D11Device*           g_pd3dDevice           = nullptr;
 static ID3D11DeviceContext*    g_pd3dDeviceContext    = nullptr;
 static IDXGISwapChain*         g_pSwapChain            = nullptr;
 static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
+
+// ---------------------------------------------------------------- 界面存图（F12）
+// 直接把 swapchain 回读成 PNG：不依赖窗口是否被遮挡，客户报问题时也能自己存图。
+static volatile LONG g_shotRequest = 0;
+
+static int GetEncoderClsidPng(CLSID* out) {
+    UINT num = 0, size = 0;
+    Gdiplus::GetImageEncodersSize(&num, &size);
+    if (size == 0) return -1;
+    std::vector<BYTE> buf(size);
+    Gdiplus::ImageCodecInfo* codecs = (Gdiplus::ImageCodecInfo*)buf.data();
+    Gdiplus::GetImageEncoders(num, size, codecs);
+    for (UINT i = 0; i < num; ++i) {
+        if (wcscmp(codecs[i].MimeType, L"image/png") == 0) { *out = codecs[i].Clsid; return (int)i; }
+    }
+    return -1;
+}
+
+static bool SaveBackbufferToPng(const wchar_t* path) {
+    if (!g_pSwapChain || !g_pd3dDevice || !g_pd3dDeviceContext) return false;
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&back))) || !back) return false;
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    back->GetDesc(&desc);
+    D3D11_TEXTURE2D_DESC sd = desc;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+
+    ID3D11Texture2D* staging = nullptr;
+    if (FAILED(g_pd3dDevice->CreateTexture2D(&sd, nullptr, &staging))) { back->Release(); return false; }
+    g_pd3dDeviceContext->CopyResource(staging, back);
+
+    bool ok = false;
+    Gdiplus::GdiplusStartupInput gsi;
+    ULONG_PTR token = 0;
+    if (Gdiplus::GdiplusStartup(&token, &gsi, nullptr) == Gdiplus::Ok) {
+        D3D11_MAPPED_SUBRESOURCE ms = {};
+        if (SUCCEEDED(g_pd3dDeviceContext->Map(staging, 0, D3D11_MAP_READ, 0, &ms))) {
+            const INT w = (INT)desc.Width, h = (INT)desc.Height;
+            Gdiplus::Bitmap bmp(w, h, Gdiplus::PixelFormat32bppARGB);
+            Gdiplus::BitmapData bd = {};
+            Gdiplus::Rect rc(0, 0, w, h);
+            if (bmp.LockBits(&rc, Gdiplus::ImageLockModeWrite, Gdiplus::PixelFormat32bppARGB, &bd) == Gdiplus::Ok) {
+                const bool bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                                   desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+                for (INT y = 0; y < h; ++y) {
+                    const BYTE* src = (const BYTE*)ms.pData + (size_t)y * ms.RowPitch;
+                    BYTE* dst = (BYTE*)bd.Scan0 + (size_t)y * bd.Stride;
+                    if (bgra) {
+                        memcpy(dst, src, (size_t)w * 4);
+                    } else {
+                        for (INT x = 0; x < w; ++x) {
+                            dst[x * 4 + 0] = src[x * 4 + 2];
+                            dst[x * 4 + 1] = src[x * 4 + 1];
+                            dst[x * 4 + 2] = src[x * 4 + 0];
+                            dst[x * 4 + 3] = 255;
+                        }
+                    }
+                }
+                bmp.UnlockBits(&bd);
+                CLSID png = {};
+                if (GetEncoderClsidPng(&png) >= 0) ok = (bmp.Save(path, &png, nullptr) == Gdiplus::Ok);
+            }
+            g_pd3dDeviceContext->Unmap(staging, 0);
+        }
+        Gdiplus::GdiplusShutdown(token);
+    }
+    staging->Release();
+    back->Release();
+    return ok;
+}
 static UINT                    g_ResizeWidth = 0, g_ResizeHeight = 0;
 
 static crs::Instakill* g_ik = nullptr;
@@ -111,6 +187,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             else if (wParam == 4) esp::Toggle();          // F8：ESP 总开关
             else if (wParam == 5) weapon::ToggleNoRecoil();   // F6：无后坐力/无扩散
             else if (wParam == 6) esp::PanicHide(5.0f);       // F10：一键隐身 5 秒
+            else if (wParam == 7) InterlockedExchange(&g_shotRequest, 1);   // F12：界面存图
         }
         return 0;
 
@@ -291,6 +368,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     RegisterHotKey(hwnd, 4, MOD_NOREPEAT, VK_F8);      // ESP 总开关
     RegisterHotKey(hwnd, 5, MOD_NOREPEAT, VK_F6);      // 无后坐力 + 无扩散
     RegisterHotKey(hwnd, 6, MOD_NOREPEAT, VK_F10);     // 一键隐身 5 秒（反截图）
+    RegisterHotKey(hwnd, 7, MOD_NOREPEAT, VK_F12);     // 界面存图（写到 exe 同目录）
 
     // ESP：独立叠层窗口 + 自己的线程（读内存仍走 phys::）
     esp::Start();
@@ -333,6 +411,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_pSwapChain->Present(1, 0);
+
+        // F12：把这一帧存成 PNG（exe 同目录 ui-shot.png）
+        if (InterlockedExchange(&g_shotRequest, 0)) {
+            wchar_t shot[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, shot, MAX_PATH);
+            wchar_t* slash = wcsrchr(shot, L'\\');
+            if (slash) slash[1] = 0;
+            wcscat_s(shot, MAX_PATH, L"ui-shot.png");
+            if (SaveBackbufferToPng(shot)) ik.Log("界面已存图：ui-shot.png");
+            else                           ik.Log("界面存图失败");
+        }
     }
 
     // ---------------- 收尾：一定要把写的值还回去 ----------------
