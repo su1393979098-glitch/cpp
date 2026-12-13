@@ -125,32 +125,56 @@ jobs:
           Write-Host "shared    : $shared (exists=$(Test-Path $shared))"
           Write-Host "libDir    : $libDir"
 
-          # SDK 的 shared 头（有些定义在那边）
+          # SDK 的 shared/um 头（有些类型定义在那边）
           $sdkShared = ''
+          $sdkUm = ''
           $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\Include"
           if (Test-Path $kits) {
             $v = Get-ChildItem $kits -Directory | Sort-Object Name -Descending | Select-Object -First 1
-            if ($v -and (Test-Path (Join-Path $v.FullName 'shared'))) { $sdkShared = Join-Path $v.FullName 'shared' }
+            if ($v) {
+              $cand = Join-Path $v.FullName 'shared'
+              if (Test-Path $cand) { $sdkShared = $cand }
+              $cand2 = Join-Path $v.FullName 'um'
+              if (Test-Path $cand2) { $sdkUm = $cand2 }
+            }
           }
 
-          $incArgs = @("/I`"$kmInc`"")
-          if (Test-Path $crtInc) { $incArgs += "/I`"$crtInc`"" }
-          if (Test-Path $shared) { $incArgs += "/I`"$shared`"" }
-          if ($sdkShared)        { $incArgs += "/I`"$sdkShared`"" }
+          # ---- 用 INCLUDE / LIB 环境变量，避免命令行引号被吃掉 ----
+          $incList = @()
+          if (Test-Path $kmInc)  { $incList += $kmInc }
+          if (Test-Path $crtInc) { $incList += $crtInc }
+          if (Test-Path $shared) { $incList += $shared }
+          if ($sdkShared)        { $incList += $sdkShared }
+          if ($sdkUm)            { $incList += $sdkUm }
 
-          # ---- 4) 编译 ----
+          # 把 WDK 路径插到最前面（内核头优先于用户态同名头）
+          $env:INCLUDE = ($incList -join ';') + ';' + $env:INCLUDE
+          $env:LIB     = $libDir + ';' + $env:LIB
+
+          Write-Host "INCLUDE = $env:INCLUDE"
+          Write-Host "LIB     = $env:LIB"
+          Write-Host "ntddk.h in kmInc? $(Test-Path (Join-Path $kmInc 'ntddk.h'))"
+
+          # ---- 编译 ----
           Push-Location $env:DRV_DIR
           New-Item -ItemType Directory -Force -Path bin\Release | Out-Null
 
           foreach ($src in @('crsed_rw', 'blank_test')) {
             if (-not (Test-Path "$src.c")) { throw "$src.c 不在 $env:DRV_DIR 里" }
-            $clArgs = @('/nologo','/c','/O2','/GS-','/Gs9999999','/Zl','/D_WIN64','/DAMD64','/DNDEBUG','/D_UNICODE','/DUNICODE') + $incArgs + @("$src.c", "/Fo:bin\Release\$src.obj")
+
+            $clArgs = @('/nologo','/c','/O2','/GS-','/Gs9999999','/Zl',
+                        '/D_WIN64','/DAMD64','/DNDEBUG','/D_UNICODE','/DUNICODE',
+                        "$src.c", "/Fo:bin\Release\$src.obj")
             Write-Host "cl $src ..."
             & cl @clArgs
-            if ($LASTEXITCODE -ne 0) { throw "cl $src failed ($LASTEXITCODE)" }
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "--- INCLUDE 内容 ---"; Write-Host $env:INCLUDE
+              Write-Host "--- kmInc 目录 ---"; Get-ChildItem $kmInc -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty Name
+              throw "cl $src failed ($LASTEXITCODE)"
+            }
 
             & link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /NODEFAULTLIB `
-                "/LIBPATH:$libDir" "/OUT:bin\Release\$src.sys" "bin\Release\$src.obj" ntoskrnl.lib
+                "/OUT:bin\Release\$src.sys" "bin\Release\$src.obj" ntoskrnl.lib
             if ($LASTEXITCODE -ne 0) { throw "link $src failed ($LASTEXITCODE)" }
             Write-Host "built bin\Release\$src.sys ($((Get-Item "bin\Release\$src.sys").Length) bytes)"
           }
