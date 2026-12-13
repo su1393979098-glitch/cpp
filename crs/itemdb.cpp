@@ -82,7 +82,8 @@ uint32_t Classify(const std::string& n, const char* cn) {
     // ---- 箱子 / 空投 ----
     if (Has(n, "fridge") || Has(n, "loot_box") || Has(n, "crate") || Has(n, "container") ||
         Has(n, "tombstone") || Has(n, "slot_machine") || Has(n, "vending") || Has(n, "guarded_loot") ||
-        HasU8(cn, "空投") || HasU8(cn, "宝箱") || HasU8(cn, "箱子") || HasU8(cn, "保险箱")) {
+        HasU8(cn, "空投") || HasU8(cn, "箱") || HasU8(cn, "利品") ||
+        HasU8(cn, "补给") || HasU8(cn, "物资") || HasU8(cn, "保险箱")) {
         return kContainer;
     }
     // ---- buff / 巫术袋 ----
@@ -98,7 +99,8 @@ uint32_t Classify(const std::string& n, const char* cn) {
     // ---- 药品 / 食物 ----
     if (Has(n, "medkit") || Has(n, "bandage") || Has(n, "food") || Has(n, "medication_") ||
         Has(n, "defibrillator") || Has(n, "teammate_heart") || Has(n, "canned") || Has(n, "_can") ||
-        HasU8(cn, "药") || HasU8(cn, "医疗") || HasU8(cn, "急救") || HasU8(cn, "回复") || HasU8(cn, "食物")) {
+        HasU8(cn, "药") || HasU8(cn, "医疗") || HasU8(cn, "急救") || HasU8(cn, "回复") ||
+        HasU8(cn, "食物") || HasU8(cn, "罐头")) {
         return kMedical;
     }
     // ---- 枪械 ----
@@ -117,9 +119,35 @@ uint32_t Classify(const std::string& n, const char* cn) {
     return kOther;
 }
 
+// lootType → 分类（对齐 tools/ItemProbe.cs 的 ClassifyTemplate）
+uint32_t ByLootType(const std::string& lt, bool hasGunColumn) {
+    const std::string t = Lower(lt);
+    if (t.empty()) return 0;
+
+    if (t == "orbital_fridge" || t == "regular_fridge" || t == "premium_fridge" ||
+        t == "royale_fridge" || t == "tactical_fridge" || t == "medical_fridge" ||
+        t == "slot_machine" || t == "vending" || t == "guarded_loot" ||
+        t == "event_secret_crate" || t == "container") {
+        return kContainer;
+    }
+    if (t == "gun" || t == "melee") return kWeapon;
+    if (t == "magazine") return kAmmo;
+    if (t == "food" || t == "heart") return kMedical;
+    if (t == "armor" || t == "bag" || t == "mod" || t == "equipment" || t == "scope" ||
+        t == "grenade" || t == "coin" || t == "jetpackfuel" || t == "item") {
+        return kUtility;
+    }
+    (void)hasGunColumn;
+    return 0;   // 认不出 → 交给名字模式
+}
+
 } // namespace
 
 Entry Resolve(const std::string& raw) {
+    return Resolve(raw, std::string(), false);
+}
+
+Entry Resolve(const std::string& raw, const std::string& lootType, bool hasGunColumn) {
     Entry e;
 
     std::string base = raw;
@@ -144,7 +172,13 @@ Entry Resolve(const std::string& raw) {
 
     e.translated = (cn != nullptr);
     e.name = cn ? std::string(cn) : Pretty(key);
-    e.cat = Classify(low, cn);
+
+    // 先用游戏自己的 lootType（最准），认不出再用名字模式
+    uint32_t cat = ByLootType(lootType, hasGunColumn);
+    if (cat == 0) cat = Classify(low, cn);
+    if (cat == kOther && hasGunColumn) cat = kWeapon;   // 有 gun__locName 列基本就是枪
+    e.cat = cat;
+
     e.hide = (key == "items/empty" || key == "items/empty_item" || base == "empty");
     return e;
 }

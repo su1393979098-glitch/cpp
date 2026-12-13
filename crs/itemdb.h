@@ -41,6 +41,11 @@ struct Entry {
 // raw = item__name 原文，如 "items/ak_103" 或 "ak_103+2"
 Entry Resolve(const std::string& raw);
 
+// 用游戏自己的 item__lootType 分类（最准），拿不到时回退到名字模式
+//   lootType: "gun" / "melee" / "magazine" / "food" / "armor" / "regular_fridge" …
+//   hasGunColumn: 该 archetype 有 gun__locName 列（一般是枪）
+Entry Resolve(const std::string& raw, const std::string& lootType, bool hasGunColumn);
+
 // 给面板显示用
 const char* CategoryName(uint32_t cat);
 

@@ -53,6 +53,7 @@ constexpr uint32_t H_GUN_LOC    = 0xFB37DC46;
 constexpr uint32_t H_ON_GROUND  = 0xC6475D2C;
 constexpr uint32_t H_VISIBLE    = 0x7037F600;
 constexpr uint32_t H_LOOTED     = 0x0B6D1F77;
+constexpr uint32_t H_LOOT_TYPE  = 0x341CDB60;
 
 constexpr int      kMaxArch     = 1400;
 constexpr int      kMaxAdo      = 16384;
@@ -137,6 +138,7 @@ struct ArchInfo {
     bool     isPlayer = false;
     ColRef   tf, team, hp, maxHp, alive;               // 人物
     ColRef   name, gunLoc, onGround, visible, looted;   // 物品
+    ColRef   lootType;                                  // item__lootType（分类用）
 };
 
 struct Cache {
@@ -238,6 +240,7 @@ bool BuildCache(uint64_t base) {
             else if (h == H_ON_GROUND) ai.onGround = cr;
             else if (h == H_VISIBLE)   ai.visible = cr;
             else if (h == H_LOOTED)    ai.looted = cr;
+            else if (h == H_LOOT_TYPE) ai.lootType = cr;
             else if (h == H_EID && c == 0 && stride == 0 && size == 4) eidAtZero = true;
         }
 
@@ -618,11 +621,12 @@ void CollectItems(const Mat4& view, const Mat4& proj, int w, int h,
         std::vector<unsigned char> tf(n * 48);
         if (!ReadBlock(a.block + (uint64_t)a.tf.stride * a.cap, tf.data(), tf.size())) continue;
 
-        std::vector<unsigned char> nm, ground, vis, looted;
+        std::vector<unsigned char> nm, ground, vis, looted, lt;
         if (a.name.ok())     { nm.resize(n * 24); if (!ReadBlock(a.block + (uint64_t)a.name.stride * a.cap, nm.data(), nm.size())) nm.clear(); }
         if (a.onGround.ok()) { ground.resize(n);  if (!ReadBlock(a.block + (uint64_t)a.onGround.stride * a.cap, ground.data(), ground.size())) ground.clear(); }
         if (a.visible.ok())  { vis.resize(n);     if (!ReadBlock(a.block + (uint64_t)a.visible.stride * a.cap, vis.data(), vis.size())) vis.clear(); }
         if (a.looted.ok())   { looted.resize(n);  if (!ReadBlock(a.block + (uint64_t)a.looted.stride * a.cap, looted.data(), looted.size())) looted.clear(); }
+        if (a.lootType.ok()) { lt.resize(n * (size_t)a.lootType.size); if (!ReadBlock(a.block + (uint64_t)a.lootType.stride * a.cap, lt.data(), lt.size())) lt.clear(); }
 
         for (size_t row = 0; row < n && drawn < kMaxItems; ++row) {
             if (g_opt.itemsOnGround && !ground.empty() && ground[row] == 0) continue;
@@ -658,7 +662,13 @@ void CollectItems(const Mat4& view, const Mat4& proj, int w, int h,
                 }
             }
 
-            const itemdb::Entry ie = itemdb::Resolve(rawName);
+            // 游戏自己的类型字段（gun/magazine/food/regular_fridge…），分类首选
+            std::string lootType;
+            if (!lt.empty()) {
+                lootType = ReadEcsString(a.block + (uint64_t)a.lootType.stride * a.cap + row * (uint64_t)a.lootType.size);
+            }
+
+            const itemdb::Entry ie = itemdb::Resolve(rawName, lootType, a.gunLoc.ok());
             if (ie.hide) continue;                                    // items/empty 之类
             if ((ie.cat & g_opt.itemCats) == 0) continue;              // 分类开关
             if (g_opt.hideUnknown && !ie.translated) continue;         // 表里没有的不画
