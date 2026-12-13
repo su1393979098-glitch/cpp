@@ -1,13 +1,13 @@
 // ============================================================================
-// crsed_drv.h —— 走我们自己的驱动（crsed_rw.sys）
+// crsed_drv.h —— 走我们自己的驱动（crsed_rw.sys / crsed_rw_signed.sys）
 //
 // 驱动侧接口（见 driver/crsed_rw.c）：
 //   设备  \\\\.\\WinCacheMgr
 //   读    IOCTL 0x222004   { u32 pid, u32 flags, u64 va, u64 size } + size 字节输出
 //   写    IOCTL 0x222008   { u32 pid, u32 flags, u64 va, u64 size } + size 字节输入
+//   探活  IOCTL 0x22200C   输出 { magic 'CSDR', ver, hdrSize, maxXfer }
 //
-// 好处：不建任何进程句柄，也不需要 CR3 页走查 —— 驱动自己挂进程上下文拷贝。
-// 前提：驱动已经加载（签名有效、或开了 testsigning）。
+// 服务名固定为 CrsedRw：安装/卸载/重装都可重复执行，不会在系统里堆垃圾服务。
 // ============================================================================
 #pragma once
 
@@ -15,23 +15,37 @@
 
 namespace crsd {
 
-// 打开设备；打不开就在 exe 旁边找 crsed_rw.sys 装服务并启动
-bool EnsureReady();
+// ---------------------------------------------------------------- 驱动管理
+struct Status {
+    bool  isAdmin        = false;   // 能不能开 SCM（等价于管理员）
+    bool  serviceExists  = false;
+    bool  serviceRunning = false;
+    bool  deviceOpen     = false;
+    bool  sysFound       = false;   // exe 旁边找到驱动文件没有
+    bool  secureBootOn   = false;   // 这张过期黑签在安全启动开着时会被拒
+    bool  hvciOn         = false;   // 内存完整性开着也会拒
+    bool  blocklistOn    = false;   // 微软易受攻击驱动阻止列表
+    unsigned long lastWin32 = 0;    // 最近一次失败的 Win32 错误码
+    char  sysName[64]     = { 0 };  // 实际用的驱动文件名
+    char  sysPath[260]    = { 0 };
+    char  serviceName[64] = { 0 };
+    char  hint[256]       = { 0 };  // 给人看的一句话结论
+};
+
+Status QueryStatus();
+
+bool Install();     // 建/更新服务 → 启动 → 打开设备（可重复执行，失败会写 LastError）
+bool Uninstall();   // 关设备句柄 → 停服务 → 删服务
+bool Restart();     // Uninstall + Install
+
+// ---------------------------------------------------------------- 读写
+bool EnsureReady();                 // 打不开就自动 Install() 一次
 bool Ready();
 const char* LastError();
 
 bool Read(uint32_t pid, uint64_t va, void* buf, size_t len);
 bool Write(uint32_t pid, uint64_t va, const void* buf, size_t len);
 
-void Shutdown();   // 关句柄（已装的服务不删，那是你的驱动）
-
-// 给 UI 显示
-struct Info {
-    bool   deviceOpen = false;
-    bool   installedService = false;
-    char   serviceName[64] = { 0 };
-    char   sysPath[260] = { 0 };
-};
-Info GetInfo();
+void Shutdown();   // 关句柄（服务保留，用 Uninstall() 才删）
 
 } // namespace crsd

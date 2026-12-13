@@ -5,6 +5,7 @@
 #include "../crs/esp.h"
 #include "../crs/itemdb.h"
 #include "../crs/weapon.h"
+#include "../mem/crsed_drv.h"
 #include "../mem/gdrv.h"
 #include "../mem/phys_mem.h"
 #include "../ui_theme.h"
@@ -265,6 +266,52 @@ void DrawPanel(crs::Instakill& ik) {
             else ImGui::TextUnformatted("-");
         }
         ImGui::EndTable();
+    }
+
+    // ---------------- 驱动管理 ----------------
+    SectionTitle("驱动管理（crsed_rw.sys）");
+    {
+        const crsd::Status cs = crsd::QueryStatus();
+        char sb[200];
+
+        Row("权限", cs.isAdmin ? "管理员" : "非管理员（装驱动必须管理员）",
+            cs.isAdmin ? Theme::Success : Theme::Warning);
+
+        std::snprintf(sb, sizeof(sb), "%s%s", cs.sysFound ? cs.sysName : "未找到",
+                      cs.sysFound ? "" : "（放 exe 同目录）");
+        Row("驱动文件", sb, cs.sysFound ? Theme::Text : Theme::Warning);
+
+        std::snprintf(sb, sizeof(sb), "%s ｜ %s ｜ %s",
+                      cs.serviceExists ? "服务已安装" : "服务未安装",
+                      cs.serviceRunning ? "运行中" : "未运行",
+                      cs.deviceOpen ? "设备已打开" : "设备打不开");
+        Row("状态", sb, cs.deviceOpen ? Theme::Success
+                                      : (cs.serviceExists ? Theme::Warning : Theme::TextDim));
+
+        std::snprintf(sb, sizeof(sb), "安全启动 %s ｜ 内存完整性 %s ｜ 阻止列表 %s",
+                      cs.secureBootOn ? "开" : "关",
+                      cs.hvciOn ? "开" : "关",
+                      cs.blocklistOn ? "开" : "关");
+        Row("前置条件", sb, (cs.secureBootOn || cs.hvciOn) ? Theme::Warning : Theme::TextDim);
+
+        Row("提示", cs.hint, cs.deviceOpen ? Theme::Success : Theme::TextDim);
+
+        if (ImGui::Button("安装 / 启动驱动", ImVec2(170, 30))) {
+            if (crsd::Install()) ik.Log("驱动：%s", crsd::LastError());
+            else                 ik.Log("驱动安装失败：%s", crsd::LastError());
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("卸载驱动", ImVec2(110, 30))) {
+            phys::Detach();                       // 先把通道放掉，否则驱动卸不掉
+            if (crsd::Uninstall()) ik.Log("驱动：%s", crsd::LastError());
+            else                   ik.Log("卸载失败：%s", crsd::LastError());
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("重启驱动", ImVec2(110, 30))) {
+            phys::Detach();
+            if (crsd::Restart()) ik.Log("驱动已重启：%s", crsd::LastError());
+            else                 ik.Log("驱动重启失败：%s", crsd::LastError());
+        }
     }
 
     // ---------------- ESP（人物 / 物品） ----------------

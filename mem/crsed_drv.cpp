@@ -18,15 +18,44 @@ constexpr DWORD kPingMagic  = 0x52445343;    // 'CSDR'
 
 constexpr size_t kHdrSize   = 24;            // { u32 pid; u32 flags; u64 va; u64 size }
 constexpr size_t kMaxXfer   = 1024 * 1024;   // 和驱动里的 RW_MAX_XFER 对齐
-constexpr const char* kDevicePath = "\\\\.\\WinCacheMgr";
-constexpr const char* kSysName    = "crsed_rw.sys";
+constexpr const char* kDevicePath  = "\\\\.\\WinCacheMgr";
+constexpr const char* kServiceName = "CrsedRw";
+// 分发时驱动文件可能叫 crsed_rw_signed.sys（代签回传的原名），两个名字都找
+constexpr const char* kSysCandidates[] = { "crsed_rw.sys", "crsed_rw_signed.sys" };
+constexpr int kSysCandidateCount = (int)(sizeof(kSysCandidates) / sizeof(kSysCandidates[0]));
 
 HANDLE g_dev = INVALID_HANDLE_VALUE;
 bool   g_ready = false;
 char   g_err[400] = "未初始化";
-char   g_serviceName[64] = { 0 };
+char   g_sysName[64] = { 0 };
 char   g_sysPath[260] = { 0 };
-bool   g_installedByUs = false;
+unsigned long g_lastWin32 = 0;
+
+// 把 Win32 错误翻成一句人话
+const char* HintFor(unsigned long e) {
+    switch (e) {
+    case 5:    return "权限不足：请以管理员身份运行";
+    case 2:
+    case 3:    return "驱动文件不存在：把 .sys 放到 exe 同目录";
+    case 577:  return "签名不被接受：安全启动开着 / 证书被吊销 / 需要开测试签名";
+    case 1275: return "被微软的易受攻击驱动阻止列表拦住了";
+    case 127:  return "驱动没有卸载入口（服务在跑但设备还占着）";
+    case 1058: return "服务被禁用：用 sc config 或本界面重装";
+    case 1072: return "服务被标记删除：重启后再装一次";
+    default:   return "未知错误，见 Win32 错误码";
+    }
+}
+
+bool RegReadDword(const char* subKey, const char* value, unsigned long& out) {
+    HKEY k = nullptr;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, subKey, 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    DWORD type = 0, data = 0, len = sizeof(data);
+    const bool ok = (RegQueryValueExA(k, value, nullptr, &type,
+                                      (LPBYTE)&data, &len) == ERROR_SUCCESS) && type == REG_DWORD;
+    RegCloseKey(k);
+    if (ok) out = data;
+    return ok;
+}
 
 void SetErr(const char* fmt, ...) {
     va_list ap;
@@ -79,8 +108,11 @@ bool OpenAndProbe() {
     return true;
 }
 
-// exe 同目录下找 crsed_rw.sys
+// exe 同目录（或上一级）找驱动文件：crsed_rw.sys 优先，其次 crsed_rw_signed.sys
 bool FindSysBesideExe() {
+    g_sysPath[0] = 0;
+    g_sysName[0] = 0;
+
     char exePath[MAX_PATH] = {};
     if (!GetModuleFileNameA(nullptr, exePath, MAX_PATH)) return false;
     char* slash = strrchr(exePath, '\\');
@@ -88,57 +120,26 @@ bool FindSysBesideExe() {
     slash[1] = 0;
 
     char cand[MAX_PATH] = {};
-    _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s%s", exePath, kSysName);
-    if (GetFileAttributesA(cand) == INVALID_FILE_ATTRIBUTES) {
-        // 再试上一级（bin\Release\ 跑的时候，驱动可能放在工程根）
-        _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s..\\..\\%s", exePath, kSysName);
-        if (GetFileAttributesA(cand) == INVALID_FILE_ATTRIBUTES) return false;
+    for (int i = 0; i < kSysCandidateCount; ++i) {
+        _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s%s", exePath, kSysCandidates[i]);
+        if (GetFileAttributesA(cand) != INVALID_FILE_ATTRIBUTES) goto found;
+        // 再试上两级（bin\Release\ 里跑的时候，驱动可能放在工程根）
+        _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s..\\..\\%s", exePath, kSysCandidates[i]);
+        if (GetFileAttributesA(cand) != INVALID_FILE_ATTRIBUTES) goto found;
     }
+    return false;
+
+found:
     if (!GetFullPathNameA(cand, sizeof(g_sysPath), g_sysPath, nullptr)) return false;
-    return true;
-}
-
-bool InstallService() {
-    if (!g_sysPath[0] && !FindSysBesideExe()) {
-        SetErr("打不开设备 %s，也没在 exe 旁边找到 %s", kDevicePath, kSysName);
-        return false;
-    }
-
-    const DWORD tick = GetTickCount();
-    _snprintf_s(g_serviceName, sizeof(g_serviceName), _TRUNCATE, "CrsedRw%04lX", tick & 0xFFFF);
-
-    SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
-    if (!scm) {
-        SetErr("OpenSCManager 失败（不是管理员？err=%lu）", GetLastError());
-        return false;
-    }
-
-    SC_HANDLE svc = CreateServiceA(scm, g_serviceName, g_serviceName, SERVICE_ALL_ACCESS,
-                                   SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START,
-                                   SERVICE_ERROR_IGNORE, g_sysPath,
-                                   nullptr, nullptr, nullptr, nullptr, nullptr);
-    bool ok = false;
-    if (svc) {
-        if (StartServiceA(svc, 0, nullptr)) ok = true;
-        else if (GetLastError() == ERROR_SERVICE_ALREADY_RUNNING) ok = true;
-        CloseServiceHandle(svc);
-    } else {
-        SetErr("CreateService 失败 (err=%lu)，驱动文件: %s", GetLastError(), g_sysPath);
-    }
-    CloseServiceHandle(scm);
-
-    if (!ok) {
-        // 起不来就清掉服务，别留垃圾
-        SC_HANDLE scm2 = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CONNECT);
-        if (scm2) {
-            SC_HANDLE s2 = OpenServiceA(scm2, g_serviceName, DELETE);
-            if (s2) { DeleteService(s2); CloseServiceHandle(s2); }
-            CloseServiceHandle(scm2);
+    strncpy_s(g_sysName, sizeof(g_sysName), kSysCandidates[0], _TRUNCATE);
+    // 记录实际命中的文件名（用于日志）
+    for (int i = 0; i < kSysCandidateCount; ++i) {
+        const char* n = strrchr(g_sysPath, '\\');
+        if (n && _stricmp(n + 1, kSysCandidates[i]) == 0) {
+            strncpy_s(g_sysName, sizeof(g_sysName), kSysCandidates[i], _TRUNCATE);
+            break;
         }
-        return false;
     }
-
-    g_installedByUs = true;
     return true;
 }
 
@@ -147,13 +148,175 @@ bool InstallService() {
 bool Ready() { return g_ready; }
 const char* LastError() { return g_err; }
 
-Info GetInfo() {
-    Info i;
-    i.deviceOpen = (g_dev != INVALID_HANDLE_VALUE);
-    i.installedService = g_installedByUs;
-    strncpy_s(i.serviceName, g_serviceName[0] ? g_serviceName : "CrsedRw", _TRUNCATE);
-    strncpy_s(i.sysPath, g_sysPath, _TRUNCATE);
-    return i;
+// ---------------------------------------------------------------- 驱动管理
+Status QueryStatus() {
+    Status s;
+    strncpy_s(s.serviceName, sizeof(s.serviceName), kServiceName, _TRUNCATE);
+
+    s.sysFound = FindSysBesideExe();
+    if (s.sysFound) {
+        strncpy_s(s.sysName, sizeof(s.sysName), g_sysName, _TRUNCATE);
+        strncpy_s(s.sysPath, sizeof(s.sysPath), g_sysPath, _TRUNCATE);
+    }
+
+    unsigned long v = 0;
+    s.secureBootOn = (RegReadDword("SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State",
+                                   "UEFISecureBootEnabled", v) && v != 0);
+    s.hvciOn = (RegReadDword("SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity",
+                             "Enabled", v) && v != 0);
+    s.blocklistOn = (RegReadDword("SYSTEM\\CurrentControlSet\\Control\\CI\\Config",
+                                  "VulnerableDriverBlocklistEnable", v) && v != 0);
+
+    // 设备当前能不能开
+    if (g_dev != INVALID_HANDLE_VALUE) {
+        s.deviceOpen = true;
+    } else {
+        HANDLE h = CreateFileA(kDevicePath, GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { s.deviceOpen = true; CloseHandle(h); }
+    }
+
+    SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CONNECT);
+    s.isAdmin = (scm != nullptr);
+    if (scm) {
+        SC_HANDLE svc = OpenServiceA(scm, kServiceName, SERVICE_QUERY_STATUS);
+        if (svc) {
+            s.serviceExists = true;
+            SERVICE_STATUS st = {};
+            if (QueryServiceStatus(svc, &st)) {
+                s.serviceRunning = (st.dwCurrentState == SERVICE_RUNNING);
+            }
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+    }
+
+    if (!s.isAdmin)                       strncpy_s(s.hint, "需要管理员权限", _TRUNCATE);
+    else if (!s.sysFound)                 strncpy_s(s.hint, "exe 同目录缺少驱动文件（crsed_rw.sys）", _TRUNCATE);
+    else if (s.deviceOpen)                strncpy_s(s.hint, "驱动已就绪", _TRUNCATE);
+    else if (s.secureBootOn)              strncpy_s(s.hint, "安全启动开着：这张签名会被拒，请在 BIOS 里关闭", _TRUNCATE);
+    else if (s.hvciOn)                    strncpy_s(s.hint, "内存完整性(HVCI)开着：请关闭后重启", _TRUNCATE);
+    else if (s.blocklistOn)               strncpy_s(s.hint, "阻止列表生效：可能拦这个驱动", _TRUNCATE);
+    else if (s.serviceRunning)            strncpy_s(s.hint, "服务在跑但设备打不开", _TRUNCATE);
+    else if (s.serviceExists)             strncpy_s(s.hint, "服务已安装但没启动（点安装/启动）", _TRUNCATE);
+    else                                  strncpy_s(s.hint, "未安装（点安装驱动）", _TRUNCATE);
+    return s;
+}
+
+bool Install() {
+    g_lastWin32 = 0;
+    if (!FindSysBesideExe()) {
+        SetErr("exe 同目录找不到驱动文件（crsed_rw.sys 或 crsed_rw_signed.sys）");
+        return false;
+    }
+
+    SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
+    if (!scm) {
+        g_lastWin32 = GetLastError();
+        SetErr("OpenSCManager 失败（err=%lu，%s）", g_lastWin32, HintFor(g_lastWin32));
+        return false;
+    }
+
+    SC_HANDLE svc = CreateServiceA(scm, kServiceName, kServiceName, SERVICE_ALL_ACCESS,
+                                   SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START,
+                                   SERVICE_ERROR_NORMAL, g_sysPath,
+                                   nullptr, nullptr, nullptr, nullptr, nullptr);
+    if (!svc && GetLastError() == ERROR_SERVICE_EXISTS) {
+        // 已存在：把 binPath 更新到当前驱动文件（换目录/换文件名都能纠正）
+        svc = OpenServiceA(scm, kServiceName, SERVICE_ALL_ACCESS);
+        if (svc) {
+            ChangeServiceConfigA(svc, SERVICE_NO_CHANGE, SERVICE_DEMAND_START, SERVICE_NO_CHANGE,
+                                 g_sysPath, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        }
+    }
+    if (!svc) {
+        g_lastWin32 = GetLastError();
+        SetErr("创建/打开服务 %s 失败（err=%lu，%s）", kServiceName, g_lastWin32, HintFor(g_lastWin32));
+        CloseServiceHandle(scm);
+        return false;
+    }
+
+    bool ok = true;
+    if (!StartServiceA(svc, 0, nullptr)) {
+        const unsigned long e = (unsigned long)GetLastError();
+        if (e == ERROR_SERVICE_ALREADY_RUNNING) {
+            ok = true;
+        } else {
+            ok = false;
+            g_lastWin32 = e;
+            SetErr("启动驱动失败（err=%lu，%s）", e, HintFor(e));
+        }
+    }
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    if (!ok) return false;
+
+    for (int i = 0; i < 40; ++i) {
+        if (OpenAndProbe()) {
+            SetErr("驱动已安装并运行（%s），设备已打开", g_sysName);
+            return true;
+        }
+        Sleep(50);
+    }
+    SetErr("服务已启动但设备 \\\\.\\WinCacheMgr 打不开（驱动可能当场卸载了？）");
+    return false;
+}
+
+bool Uninstall() {
+    // 先放掉设备句柄，否则驱动卸载不掉
+    if (g_dev != INVALID_HANDLE_VALUE) {
+        CloseHandle(g_dev);
+        g_dev = INVALID_HANDLE_VALUE;
+    }
+    g_ready = false;
+
+    SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
+    if (!scm) {
+        g_lastWin32 = GetLastError();
+        SetErr("OpenSCManager 失败（err=%lu，%s）", g_lastWin32, HintFor(g_lastWin32));
+        return false;
+    }
+
+    SC_HANDLE svc = OpenServiceA(scm, kServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
+    if (!svc) {
+        const unsigned long e = (unsigned long)GetLastError();
+        CloseServiceHandle(scm);
+        if (e == ERROR_SERVICE_DOES_NOT_EXIST) {
+            SetErr("服务 %s 本来就不存在，无需卸载", kServiceName);
+            return true;
+        }
+        g_lastWin32 = e;
+        SetErr("打开服务 %s 失败（err=%lu，%s）", kServiceName, e, HintFor(e));
+        return false;
+    }
+
+    SERVICE_STATUS st = {};
+    ControlService(svc, SERVICE_CONTROL_STOP, &st);
+    for (int i = 0; i < 30; ++i) {           // 最多等 3 秒让它停下
+        SERVICE_STATUS s2 = {};
+        if (!QueryServiceStatus(svc, &s2)) break;
+        if (s2.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    }
+
+    const bool deleted = (DeleteService(svc) != FALSE);
+    const unsigned long e = (unsigned long)GetLastError();
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+
+    if (!deleted && e != ERROR_SERVICE_MARKED_FOR_DELETE) {
+        g_lastWin32 = e;
+        SetErr("删除服务失败（err=%lu，%s）", e, HintFor(e));
+        return false;
+    }
+    SetErr("已卸载驱动服务 %s（驱动文件保留，随时可重装）", kServiceName);
+    return true;
+}
+
+bool Restart() {
+    Uninstall();
+    Sleep(300);
+    return Install();
 }
 
 bool EnsureReady() {
@@ -161,24 +324,15 @@ bool EnsureReady() {
 
     char firstFail[400] = {};
     if (OpenAndProbe()) return true;
-    // 保住第一次失败原因：后面 InstallService 会把 g_err 覆盖掉
+    // 保住第一次失败原因：后面 Install() 会把 g_err 覆盖掉
     _snprintf_s(firstFail, sizeof(firstFail), _TRUNCATE, "%s", g_err);
 
-    if (InstallService()) {
-        for (int i = 0; i < 40; ++i) {
-            if (OpenAndProbe()) {
-                SetErr("crsed 驱动服务已启动（%s），设备 \\.\\WinCacheMgr 已打开", g_serviceName);
-                return true;
-            }
-            Sleep(50);
-        }
-    }
+    if (Install()) return true;
 
     // 注意：不能把 g_err 自己当 %s 参数（缓冲重叠，_vsnprintf_s 会写出垃圾）
     char lastFail[400] = {};
     _snprintf_s(lastFail, sizeof(lastFail), _TRUNCATE, "%s", g_err);
-    SetErr("crsed 驱动不可用（签名没过 / 没开 testsigning / 文件不在 exe 同目录）"
-           " —— 安装阶段：%s ｜ 打开阶段：%s", lastFail, firstFail);
+    SetErr("crsed 驱动不可用 —— 安装阶段：%s ｜ 打开阶段：%s", lastFail, firstFail);
     return false;
 }
 

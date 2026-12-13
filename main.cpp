@@ -22,6 +22,7 @@
 #include "crs/offsets.h"
 #include "crs/esp.h"
 #include "crs/weapon.h"
+#include "mem/crsed_drv.h"
 #include "mem/gdrv.h"
 #include "mem/phys_mem.h"
 #include "ui/panel.h"
@@ -226,6 +227,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     g_ik = &ik;
 
     ik.Log("程序启动");
+
+    // 启动就确保驱动就绪（不依赖游戏是否已经开）：装服务 → 启动 → 开设备。
+    // 已经是"运行中"的话这一步只是打开设备，几乎零开销。
+    if (crsd::EnsureReady()) {
+        ik.Log("驱动就绪：%s", crsd::LastError());
+    } else {
+        ik.Log("驱动未就绪：%s", crsd::LastError());
+        ik.Log("→ 面板「驱动管理」里可以手工安装；下一条会自动退到 gdrv 通道");
+    }
 
     // 启动时不再主动去装老 R3 驱动（PM_Load）：它签名被吊销（代码完整性 3023），
     // 注定失败，而且每次失败都会往 %TEMP% 释放一个 DXC_*.sys 再被系统拒 —— 纯噪声 + 多余痕迹。
