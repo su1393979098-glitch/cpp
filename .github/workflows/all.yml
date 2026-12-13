@@ -165,7 +165,12 @@ jobs:
 
           $rspLines = @(
             '/nologo','/c','/O2','/GS-','/Gs9999999','/Zl',
-            '/D_WIN64','/DAMD64','/DNDEBUG','/D_UNICODE','/DUNICODE'
+            # 架构宏：ntdef.h 靠 _AMD64_（带下划线）判断目标架构，
+            # 这个宏平时由 WDK 的 MSBuild 传，手工 cl 必须自己给
+            '/D_WIN64','/D_AMD64_','/DAMD64',
+            '/DNT','/D_NT',
+            '/D_WIN32_WINNT=0x0A00','/DNTDDI_VERSION=0x0A000000',
+            '/DNDEBUG','/D_UNICODE','/DUNICODE'
           )
           foreach ($p in $incList) { $rspLines += ('/I"' + $p + '"') }
           $rspPath = Join-Path $env:GITHUB_WORKSPACE 'cl_common.rsp'
