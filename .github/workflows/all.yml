@@ -23,6 +23,9 @@ jobs:
       - name: Locate project
         shell: pwsh
         run: |
+          Write-Host "=== repo tree (depth 2) ==="
+          Get-ChildItem -Recurse -Depth 2 -Force | ForEach-Object { $_.FullName.Replace($env:GITHUB_WORKSPACE, '') }
+          Write-Host "=== end tree ==="
           if (Test-Path 'crsed-console.vcxproj') { Add-Content $env:GITHUB_ENV 'PROJ_DIR=.' }
           elseif (Test-Path 'crsed-console\crsed-console.vcxproj') { Add-Content $env:GITHUB_ENV 'PROJ_DIR=crsed-console' }
           else { throw 'crsed-console.vcxproj not found' }
@@ -61,9 +64,14 @@ jobs:
       - name: Locate driver
         shell: pwsh
         run: |
-          if (Test-Path 'driver\crsed_rw.vcxproj') { Add-Content $env:GITHUB_ENV 'DRV_DIR=driver' }
-          elseif (Test-Path 'crsed_rw.vcxproj') { Add-Content $env:GITHUB_ENV 'DRV_DIR=.' }
-          else { throw 'crsed_rw.vcxproj not found (driver folder missing?)' }
+          Write-Host "=== repo tree (depth 2) ==="
+          Get-ChildItem -Recurse -Depth 2 -Force | ForEach-Object { $_.FullName.Replace($env:GITHUB_WORKSPACE, '') }
+          Write-Host "=== end tree ==="
+          # 只需要两个 .c 文件，vcxproj 不是必需的（我们走 cl+link）
+          if (Test-Path 'driver\crsed_rw.c')   { Add-Content $env:GITHUB_ENV 'DRV_DIR=driver' }
+          elseif (Test-Path 'crsed_rw.c')      { Add-Content $env:GITHUB_ENV 'DRV_DIR=.' }
+          elseif (Test-Path 'driver\blank_test.c') { Add-Content $env:GITHUB_ENV 'DRV_DIR=driver' }
+          else { throw 'driver\crsed_rw.c 和 driver\blank_test.c 都不在仓库里 —— 请把 driver 文件夹里的 .c 文件传上来' }
 
       - name: Setup MSVC env
         uses: ilammy/msvc-dev-cmd@v1
