@@ -73,6 +73,16 @@ typedef struct _RW_PING {
 } RW_PING;              // 16 bytes
 #pragma pack(pop)
 
+// ---------------------------------------------------------------- apc storage
+//
+// KAPC_STATE is declared in <ntifs.h>, not in <ntddk.h>. But <ntddk.h> declares
+// KeStackAttachProcess(PRKPROCESS, PVOID ApcState) / KeUnstackDetachProcess(PVOID)
+// - the second parameter is an opaque out-buffer. KAPC_STATE is 56 bytes on x64,
+// so an over-sized opaque block is enough and this file needs no ntifs.h at all.
+typedef struct _RW_APC_STATE {
+    ULONG_PTR Opaque[16];   // 128 bytes, comfortably >= sizeof(KAPC_STATE)
+} RW_APC_STATE;
+
 // ---------------------------------------------------------------- copy helper
 //
 // No RtlCopyMemory / memcpy / memmove / intrin.h:
@@ -108,9 +118,9 @@ CopyWithProcess(
     _In_ BOOLEAN WriteToTarget
     )
 {
-    PEPROCESS     process = NULL;
-    KAPC_STATE    apc;
-    NTSTATUS      status;
+    PEPROCESS      process = NULL;
+    RW_APC_STATE   apc;
+    NTSTATUS       status;
 
     status = PsLookupProcessByProcessId((HANDLE)(ULONG_PTR)Pid, &process);
     if (!NT_SUCCESS(status)) {
