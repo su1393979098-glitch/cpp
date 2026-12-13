@@ -270,6 +270,11 @@ bool Attach(const char* exe) {
     }
 
     // 4) MZ 自检（通道真的能读）
+    //    顺序很重要：ReadRaw 走 Crsd 后端时用的是 g_pid，必须先赋值再自检。
+    //    gdrv 后端不看 g_pid，所以这个顺序 bug 只在 crsd 通道上暴露：
+    //    自检会拿 pid=0 去问驱动，PsLookupProcessByProcessId(0) 必然失败，
+    //    于是明明通道是通的，却报"读不到 MZ —— 通道不通"。
+    g_pid = pid;
     unsigned char mz[2] = {};
     if (!ReadRaw(base, mz, sizeof(mz)) || mz[0] != 'M' || mz[1] != 'Z') {
         SetErr("基址 0x%llX 读不到 MZ —— 通道不通（%s）", (unsigned long long)base, BackendName());
@@ -277,7 +282,6 @@ bool Attach(const char* exe) {
         return false;
     }
 
-    g_pid = pid;
     g_base = base;
     g_stamp = ReadStampLocked(base);
     g_attached = true;

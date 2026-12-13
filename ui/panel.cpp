@@ -78,9 +78,11 @@ void DrawPanel(crs::Instakill& ik) {
 
     // 通道路径：驱动（内核读） / 用户态（OpenProcess）
     Row("读写通道", phys::BackendName(), attached ? Theme::Success : Theme::TextDim);
-    Row("驱动", loaded ? "可用（PhysMem 内核读）"
-                       : "不可用（签名被吊销 / 无管理员）",
-        loaded ? Theme::Success : Theme::Warning);
+    // 注意：这一行说的是老的 R3 PhysMem 通道，不是我们自己的 crsed 驱动。
+    // 走 crsd / gdrv 时它一直是"不可用"，属于正常，别再画成警告色。
+    Row("R3 通道", loaded ? "可用（PhysMem 内核读）"
+                          : "不可用（签名被吊销，正常）",
+        loaded ? Theme::Success : Theme::TextDim);
 
     if (!attached) {
         ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
@@ -126,7 +128,8 @@ void DrawPanel(crs::Instakill& ik) {
     }
 
     // 驱动 / 附加 两个按钮（没有通道就没法干活）
-    if (!loaded) {
+    // 只在"没附加、且 R3 也没加载"时给这个按钮：crsd/gdrv 通道下它按了也不会成功
+    if (!loaded && !attached) {
         if (ImGui::Button("加载驱动", ImVec2(150, 28))) {
             if (phys::LoadDriver()) ik.Log("驱动加载成功");
             else ik.Log("驱动加载失败：%s", phys::LastError());

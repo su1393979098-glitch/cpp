@@ -70,7 +70,9 @@ void Instakill::Toggle() {
 
 void Instakill::Start() {
     if (running_.load()) return;
-    if (!phys::Loaded()) { Log("驱动没加载，先把驱动点上"); return; }
+    // 不能在这里判断 phys::Loaded()：那只代表老的 R3 驱动在不在，
+    // 走 crsd / gdrv 通道时它永远是 false，会把正常可用的通道挡在门外。
+    // 附加失败时 Attach() 会给出具体原因。
     if (!phys::Attached() && !phys::Attach(kExe)) { Log("附加失败：%s", phys::LastError()); return; }
 
     running_.store(true);
@@ -260,8 +262,8 @@ void Instakill::ForceScan() {
 }
 
 void Instakill::Loop() {
-    if (!phys::Loaded()) { Sleep(300); return; }
-
+    // 这里同样不能判断 phys::Loaded()（那是老 R3 驱动）；
+    // 通道是否可用由下面的 EnsureAttached 决定，失败会自己退避重试。
     if (!phys::Attached()) {
         if (!phys::EnsureAttached(kExe)) { Sleep(400); return; }
         Log("通道就绪：%s pid=%lu base=0x%llX stamp=0x%08X",

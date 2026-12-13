@@ -215,15 +215,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     ik.Log("程序启动");
 
-    // 启动时静默尝试一次 R3 驱动（签名被吊销时必然失败，不影响后面走 gdrv）
-    if (!phys::Loaded()) {
-        if (phys::LoadDriver()) {
-            ik.Log("R3 驱动加载成功：%s", phys::LastError());
-        } else {
-            ik.Log("R3 驱动不可用：%s", phys::LastError());
-            ik.Log("→ 接下来会尝试 gdrv64(BYOVD)，再不行才退用户态");
-        }
-    }
+    // 启动时不再主动去装老 R3 驱动（PM_Load）：它签名被吊销（代码完整性 3023），
+    // 注定失败，而且每次失败都会往 %TEMP% 释放一个 DXC_*.sys 再被系统拒 —— 纯噪声 + 多余痕迹。
+    // 我们的驱动（crsd）优先级最高，Attach() 里会先用它；真的全失败了才在下面补试 R3。
 
     // 不管哪条通道，都试着附加；能不能读由后端决定
     if (!phys::Attached()) {
@@ -237,6 +231,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             }
         } else {
             ik.Log("附加失败：%s（进图后会自动重连）", phys::LastError());
+            // 所有内核通道都走不通时，才补试一次老 R3 驱动（被吊销，通常也失败）
+            if (!phys::Loaded() && phys::LoadDriver()) {
+                ik.Log("R3 驱动加载成功：%s", phys::LastError());
+                if (phys::Attach(crs::kExe)) ik.Log("已附加：%s", phys::LastError());
+            }
         }
     }
 
