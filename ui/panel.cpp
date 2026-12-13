@@ -394,6 +394,7 @@ void PageEsp(crs::Instakill& ik) {
     if (ImGui::Checkbox("跳过尸体", &o.skipDead)) changed = true;
     if (ImGui::Checkbox("只画地面物品", &o.itemsOnGround)) changed = true;
     if (ImGui::Checkbox("隐藏未知物品", &o.hideUnknown)) changed = true;
+    if (ImGui::Checkbox("只画可见目标（不穿墙）", &o.onlyVisible)) changed = true;
     panelEnd(p);
 
     // 右栏：距离/队伍/自检
@@ -741,6 +742,7 @@ void PageAim(crs::Instakill& ik) {
         if (ImGui::Checkbox("只在 FOV 圈内锁定", &o.requireFov)) changed = true;
         if (ImGui::Checkbox("显示 FOV 圈", &o.drawFov)) changed = true;
         if (ImGui::Checkbox("跳过队友", &o.skipTeammates)) changed = true;
+        if (ImGui::Checkbox("只瞄可见目标（隔墙不瞄）", &o.onlyVisible)) changed = true;
     }
     panelEnd(p);
 
@@ -772,11 +774,11 @@ void PageAim(crs::Instakill& ik) {
     const ImVec2 sp1(sp.x + avail.x, sp.y + 104.0f);
     Card(sp, sp1, st.engaged);
     char b1[220], b2[220];
-    std::snprintf(b1, sizeof(b1), "线程 %s ｜ 激活键 %s ｜ %s ｜ 候选 %d ｜ 目标 %.0f 米",
+    std::snprintf(b1, sizeof(b1), "线程 %s ｜ 激活键 %s ｜ %s ｜ 候选 %d（墙后跳过 %d）｜ 目标 %.0f 米",
                   st.running ? "运行中" : "未启动",
                   st.keyDown ? "按下" : "松开",
                   st.engaged ? "锁定中" : "未锁定",
-                  st.candidates, st.targetDist);
+                  st.candidates, st.hidden, st.targetDist);
     std::snprintf(b2, sizeof(b2), "偏移 %.0f, %.0f 像素 ｜ 已发送 %d 次 ｜ 分辨率 %d×%d",
                   st.offsetX, st.offsetY, st.sends, st.screenW, st.screenH);
     if (fSmall) ImGui::PushFont(fSmall);

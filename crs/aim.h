@@ -25,6 +25,7 @@ struct Options {
     float maxDist      = 400.0f;       // 目标最大 3D 距离
     bool  aimHead      = true;         // true=瞄头 false=瞄胸
     bool  skipTeammates = true;
+    bool  onlyVisible   = true;    // 只锁游戏本帧渲染出来的目标（隔墙不瞄）
     int   intervalMs   = 12;           // 鼠标发送间隔
     bool  drawFov      = true;         // 叠层上画 FOV 圈
     float fovAlpha     = 0.35f;
@@ -41,6 +42,7 @@ struct Stats {
     int   sends      = 0;          // 累计发送次数
     int   screenW    = 0;
     int   ageMs      = 0;          // 候选数据的年龄（毫秒）
+    int   hidden     = 0;          // 因被遮挡（游戏没画）而跳过的目标数
     int   screenH    = 0;
     char  note[160]  = { 0 };
 };
@@ -52,6 +54,7 @@ struct Candidate {
     float dist = 0.0f;
     int   team = 0;
     bool  dead = false;
+    bool  visible = true;      // 游戏本帧是否渲染（=没被墙挡住）
 };
 
 void SubmitFrame(const Candidate* list, int n, int screenW, int screenH, int selfTeam);

@@ -155,12 +155,14 @@ void Loop() {
 
         const float cx = sw * 0.5f, cy = sh * 0.5f;
         float bestScore = 1e9f, bx = 0.0f, by = 0.0f, bdist = 0.0f;
+        int   hiddenCount = 0;
 
         for (size_t i = 0; i < list.size(); ++i) {
             const Candidate& c = list[i];
             if (c.dead) continue;
             if (o.maxDist > 0.0f && c.dist > o.maxDist) continue;
             if (o.skipTeammates && selfTeam >= 0 && c.team == selfTeam) continue;
+            if (o.onlyVisible && !c.visible) { ++hiddenCount; continue; }   // 隔墙不瞄：游戏没渲染它就不锁
 
             const float tx = o.aimHead ? c.hx : c.bx;
             const float ty = o.aimHead ? c.hy : c.by;
@@ -177,9 +179,11 @@ void Loop() {
             }
         }
 
+        g_stats.hidden = hiddenCount;
+
         if (bestScore >= 1e9f) {
             g_stats.engaged = false;
-            SetNote(o.requireFov ? "FOV 内无目标" : "无可用目标");
+            SetNote(hiddenCount > 0 ? "目标都被墙挡住（跳过 %d 个）" : (o.requireFov ? "FOV 内无目标" : "无可用目标"), hiddenCount);
             Sleep(o.intervalMs > 4 ? o.intervalMs : 4);
             continue;
         }

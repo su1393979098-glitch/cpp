@@ -27,6 +27,7 @@ struct Options {
     bool  showDistance  = true;
     bool  showItemName  = true;
     bool  skipDead      = true;
+    bool  onlyVisible   = false;   // 只画/只喂游戏本帧渲染出来的目标
     bool  itemsOnGround = true;    // 只画掉在地上的
     bool  itemsVisible  = true;    // item__visible != 0
     int   teamMode      = 0;       // 0=全部显示 1=只显示敌人 2=只显示队友

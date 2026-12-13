@@ -49,6 +49,8 @@ constexpr uint32_t H_HP         = 0xFD66F24F;
 constexpr uint32_t H_MAXHP      = 0x0F84FD4B;
 constexpr uint32_t H_ALIVE      = 0x34CA26FC;
 constexpr uint32_t H_EID        = 0x26930741;
+// 游戏本帧是否渲染了该实体（bit7 = 可见）。CE 三点对比 + 视锥交叉验证确认。
+constexpr uint32_t H_RENDERED   = 0x9F96A849;
 constexpr uint32_t H_ITEM_NAME  = 0x1591D65F;
 constexpr uint32_t H_GUN_LOC    = 0xFB37DC46;
 constexpr uint32_t H_ON_GROUND  = 0xC6475D2C;
@@ -166,7 +168,8 @@ struct ArchInfo {
     uint32_t cap = 0;
     bool     isPlayer = false;
     ColRef   tf, team, hp, maxHp, alive;
-    ColRef   eid;          // 实体 id（记住自己用）               // 人物
+    ColRef   eid;          // 实体 id（记住自己用）
+    ColRef   rendered;     // 本帧是否渲染（遮挡判定）               // 人物
     ColRef   name, gunLoc, onGround, visible, looted;   // 物品
     ColRef   lootType;                                  // item__lootType（分类用）
 };
@@ -275,6 +278,7 @@ bool BuildCache(uint64_t base) {
             else if (h == H_LOOTED)    ai.looted = cr;
             else if (h == H_LOOT_TYPE) ai.lootType = cr;
             else if (h == H_EID && size == 4) { ai.eid = cr; if (c == 0 && stride == 0) eidAtZero = true; }
+            else if (h == H_RENDERED && size == 1) ai.rendered = cr;
         }
 
         if (ai.tf.ok() && ai.tf.size == 48 && ai.team.ok() && ai.hp.ok()) {
@@ -671,6 +675,7 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         float pos[3];
         int   team;
         uint32_t eid;
+        bool  seen;
         float hp, maxHp;
         bool  alive;
         float dist;
@@ -693,6 +698,8 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         if (a.alive.ok()) { alv.resize(n);     if (!ReadBlock(a.block + (uint64_t)a.alive.stride * a.cap, alv.data(), alv.size())) alv.clear(); }
         std::vector<unsigned char> ev;
         if (a.eid.ok())   { ev.resize(n * 4);  if (!ReadBlock(a.block + (uint64_t)a.eid.stride * a.cap, ev.data(), ev.size())) ev.clear(); }
+        std::vector<unsigned char> rv;
+        if (a.rendered.ok()) { rv.resize(n); if (!ReadBlock(a.block + (uint64_t)a.rendered.stride * a.cap, rv.data(), rv.size())) rv.clear(); }
 
         for (size_t row = 0; row < n; ++row) {
             Raw r = {};
@@ -706,6 +713,9 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
 
             r.eid = 0xFFFFFFFFu;
             if (!ev.empty()) std::memcpy(&r.eid, ev.data() + row * 4, 4);
+
+            // 没有这个组件时按"可见"处理，避免整批目标被误杀
+            r.seen = rv.empty() ? true : ((rv[row] & 0x80) != 0);
 
             std::memcpy(&r.hp, hpv.data() + row * 4, 4);
             if (!(r.hp == r.hp)) continue;
@@ -759,6 +769,7 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         if (g_opt.skipDead && (!r.alive || r.hp <= 0.0f)) continue;
         if (g_opt.teamMode == 1 && g_stats.selfTeam >= 0 && r.team == g_stats.selfTeam) continue;
         if (g_opt.teamMode == 2 && g_stats.selfTeam >= 0 && r.team != g_stats.selfTeam) continue;
+        if (g_opt.onlyVisible && !r.seen) continue;
 
         float fx, fy, hx, hy;
         if (!Project(r.pos[0], r.pos[1], r.pos[2], view, proj, w, h, fx, fy)) continue;
@@ -791,6 +802,7 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         ac.dist = r.dist;
         ac.team = r.team;
         ac.dead = b.dead;
+        ac.visible = r.seen;
         aimList.push_back(ac);
     }
 
