@@ -244,7 +244,6 @@ bool BuildCache(uint64_t base) {
             ai.isPlayer = true;
             g_cache.players.push_back(ai);
         } else if (ai.tf.ok() && ai.tf.size == 48 && eidAtZero && ai.onGround.ok()) {
-            ai.isItem = true;
             g_cache.items.push_back(ai);
         }
     }
