@@ -222,6 +222,41 @@ bool BuildCache(uint64_t base) {
     std::vector<uint32_t> hashes(compSpan);
     if (!ReadBlockResilient(hashesT, hashes.data(), (size_t)compSpan * 4)) return false;
 
+    // ================= 组件探针 =================
+    // 哈希 = FNV-1（先乘 0x01000193 再异或），对组件名直接算，已用 gun__recoilAmount /
+    // gun__spreadMult / transform / team / eid 五个已知值验证过。
+    struct Watch { const char* name; uint32_t hash; };
+    static const Watch kW[] = {
+        { "human_net_phys",      0x3AA0769B },  // 枪口方向/后坐力（参考项目 gunDir=+0x66C）
+        { "human_phys",          0x71A313EB },
+        { "camera_look_at",      0x260B3452 },
+        { "camera_accurate_pos", 0xCB3D6666 },
+        { "camera_active",       0x5D78CBAD },
+        { "camera_target",       0xE05B36A0 },
+        { "animchar_node_wtm",   0x568A6D8E },  // 骨骼世界矩阵（瞄头用）
+        { "animchar_bbox",       0x9DD388D8 },
+        { "animchar",            0x3A42F0AE },
+        { "player_name",         0x2222C908 },
+        { "gun__recoilAmount",   0x6695537D },
+        { "gun__spreadMult",     0xB298A258 },
+        { "shooter",             0x9A2DDD0F },
+        { "gun_shoot",           0xD080F3A9 },
+    };
+    const int kWatchCount = (int)(sizeof(kW) / sizeof(kW[0]));
+
+    fprintf(f, "\n=== component probe (numComps=%u) ===\n", numComps);
+    int watchIdx[64];
+    for (int w = 0; w < kWatchCount && w < 64; ++w) {
+        watchIdx[w] = -1;
+        for (uint32_t i = 0; i < compSpan; ++i) {
+            if (hashes[i] == kW[w].hash) { watchIdx[w] = (int)i; break; }
+        }
+        fprintf(f, "  %-20s 0x%08X  %s", kW[w].name, kW[w].hash,
+                watchIdx[w] >= 0 ? "存在 compIdx=" : "不存在");
+        if (watchIdx[w] >= 0) fprintf(f, "%d\n", watchIdx[w]);
+        else                  fprintf(f, "\n");
+    }
+
     for (int arch = 0; arch < kMaxArch; ++arch) {
         uint64_t block = 0;
         uint32_t count = 0, capBits = 0;
@@ -1106,6 +1141,9 @@ bool DumpStructure(const char* path) {
 
         int cTf = -1, cTeam = -1, cHp = -1, cMax = -1, cAlive = -1, cName = -1, cLoot = -1;
         uint32_t sTf = 0, sTeam = 0, sHp = 0;
+        int      wcol[64];
+        uint32_t wstr[64], wsz[64];
+        for (int i = 0; i < kWatchCount && i < 64; ++i) { wcol[i] = -1; wstr[i] = 0; wsz[i] = 0; }
         for (int c = 0; c < ncol; ++c) {
             uint16_t compIdx = 0, stride = 0, size = 0;
             std::memcpy(&compIdx, ci.data() + (size_t)c * 2, 2);
@@ -1113,6 +1151,11 @@ bool DumpStructure(const char* path) {
             std::memcpy(&size,    sz.data() + (size_t)c * 2, 2);
             if (compIdx >= compSpan) continue;
             const uint32_t h = hashes[compIdx];
+            for (int i = 0; i < kWatchCount && i < 64; ++i) {
+                if (watchIdx[i] >= 0 && (int)compIdx == watchIdx[i] && wcol[i] < 0) {
+                    wcol[i] = c; wstr[i] = stride; wsz[i] = size;
+                }
+            }
             if (h == H_TRANSFORM && size == 48) { cTf = c; sTf = stride; }
             else if (h == H_TEAM)  { cTeam = c; sTeam = stride; }
             else if (h == H_HP)    { cHp = c; sHp = stride; }
@@ -1135,6 +1178,12 @@ bool DumpStructure(const char* path) {
                 isPlayer ? " PLAYER" : "", isItem ? " ITEM" : "", (ncol >= 800) ? " BIG" : "");
         fprintf(f, "   cols: transform=%d team=%d hp=%d maxHp=%d alive=%d itemName=%d lootType=%d\n",
                 cTf, cTeam, cHp, cMax, cAlive, cName, cLoot);
+        for (int i = 0; i < kWatchCount && i < 64; ++i) {
+            if (wcol[i] >= 0) {
+                fprintf(f, "   watch: %-20s col=%-4d stride=0x%-4X size=%u\n",
+                        kW[i].name, wcol[i], wstr[i], wsz[i]);
+            }
+        }
 
         if (isPlayer) {
             const uint64_t cap = 1ull << capBits;

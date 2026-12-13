@@ -13,6 +13,7 @@
 #include <windows.h>
 
 #include <d3d11.h>
+#include <shellapi.h>
 #include <gdiplus.h>
 #include <vector>
 
@@ -258,6 +259,22 @@ static void LoadFonts(float dpi) {
 // ---------------------------------------------------------------- 入口
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_EnableDpiAwareness();
+
+    // ---- 命令行：--dump 只做结构/组件导出然后退出（自动化用）----
+    {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        bool dumped = false;
+        for (int i = 1; argv && i < argc; ++i) {
+            if (wcscmp(argv[i], L"--dump") == 0) {
+                const bool ok = esp::DumpStructure("esp-struct.txt");
+                OutputDebugStringA(ok ? "[dump] ok\n" : "[dump] failed\n");
+                dumped = true;
+            }
+        }
+        if (argv) LocalFree(argv);
+        if (dumped) return 0;
+    }
 
     WNDCLASSEXW wc = {};
     wc.cbSize        = sizeof(wc);
