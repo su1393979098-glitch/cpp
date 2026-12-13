@@ -165,7 +165,8 @@ struct ArchInfo {
     uint32_t count = 0;
     uint32_t cap = 0;
     bool     isPlayer = false;
-    ColRef   tf, team, hp, maxHp, alive;               // 人物
+    ColRef   tf, team, hp, maxHp, alive;
+    ColRef   eid;          // 实体 id（记住自己用）               // 人物
     ColRef   name, gunLoc, onGround, visible, looted;   // 物品
     ColRef   lootType;                                  // item__lootType（分类用）
 };
@@ -273,7 +274,7 @@ bool BuildCache(uint64_t base) {
             else if (h == H_VISIBLE)   ai.visible = cr;
             else if (h == H_LOOTED)    ai.looted = cr;
             else if (h == H_LOOT_TYPE) ai.lootType = cr;
-            else if (h == H_EID && c == 0 && stride == 0 && size == 4) eidAtZero = true;
+            else if (h == H_EID && size == 4) { ai.eid = cr; if (c == 0 && stride == 0) eidAtZero = true; }
         }
 
         if (ai.tf.ok() && ai.tf.size == 48 && ai.team.ok() && ai.hp.ok()) {
@@ -669,6 +670,7 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
     struct Raw {
         float pos[3];
         int   team;
+        uint32_t eid;
         float hp, maxHp;
         bool  alive;
         float dist;
@@ -689,6 +691,8 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         if (!a.hp.ok()   || !ReadBlock(a.block + (uint64_t)a.hp.stride   * a.cap, hpv.data(), hpv.size())) continue;
         if (a.maxHp.ok()) { mxv.resize(n * 4); if (!ReadBlock(a.block + (uint64_t)a.maxHp.stride * a.cap, mxv.data(), mxv.size())) mxv.clear(); }
         if (a.alive.ok()) { alv.resize(n);     if (!ReadBlock(a.block + (uint64_t)a.alive.stride * a.cap, alv.data(), alv.size())) alv.clear(); }
+        std::vector<unsigned char> ev;
+        if (a.eid.ok())   { ev.resize(n * 4);  if (!ReadBlock(a.block + (uint64_t)a.eid.stride * a.cap, ev.data(), ev.size())) ev.clear(); }
 
         for (size_t row = 0; row < n; ++row) {
             Raw r = {};
@@ -699,6 +703,9 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
 
             std::memcpy(&r.team, tm.data() + row * 4, 4);
             if (r.team < 0 || r.team > 64) continue;
+
+            r.eid = 0xFFFFFFFFu;
+            if (!ev.empty()) std::memcpy(&r.eid, ev.data() + row * 4, 4);
 
             std::memcpy(&r.hp, hpv.data() + row * 4, 4);
             if (!(r.hp == r.hp)) continue;
@@ -721,6 +728,11 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
     // 判据：离相机最近、且水平距离 < 2.5m。
     // 第三人称相机挂在身后 2.0m（docs/33），第一人称视高 1.42m（docs/34），
     // 两者水平偏移都小；用固定距离阈值会把"站得远一点的自己"漏过去（截图里 3m 的红框就是）。
+    static uint32_t s_selfEid = 0xFFFFFFFFu;   // 记住自己是谁（换进程就清）
+    static uint64_t s_selfBase = 0;
+    const uint64_t curBase = phys::Base();
+    if (curBase != s_selfBase) { s_selfBase = curBase; s_selfEid = 0xFFFFFFFFu; }
+
     int   selfIdx  = -1;
     float bestDist = 1e9f;
     for (size_t i = 0; i < raw.size(); ++i) {
@@ -728,6 +740,13 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         const float hz = raw[i].pos[2] - cam[2];
         if (std::sqrt(hx * hx + hz * hz) > 2.5f) continue;
         if (raw[i].dist < bestDist) { bestDist = raw[i].dist; selfIdx = (int)i; }
+    }
+    // 学到 eid 就记住：之后即使相机拉远（跳伞 / 第三人称），也照样认得自己
+    if (selfIdx >= 0 && raw[(size_t)selfIdx].eid != 0xFFFFFFFFu) s_selfEid = raw[(size_t)selfIdx].eid;
+    if (s_selfEid != 0xFFFFFFFFu) {
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i].eid == s_selfEid) { selfIdx = (int)i; break; }
+        }
     }
     g_stats.selfTeam = (selfIdx >= 0) ? raw[(size_t)selfIdx].team : -1;
 
