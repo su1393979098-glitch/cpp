@@ -1,0 +1,141 @@
+name: build-all
+
+# 一个文件干完所有事：
+#   job app    -> 编 crsed-console.exe
+#   job driver -> 编 crsed_rw.sys + blank_test.sys，生成测试证书并签名
+#
+# 用法：仓库根目录建 .github/workflows/all.yml，把本文件内容粘进去，
+#       Actions -> build-all -> Run workflow。
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [ main, master ]
+
+jobs:
+  # ---------------------------------------------------------------- 主程序
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate project
+        shell: pwsh
+        run: |
+          if (Test-Path 'crsed-console.vcxproj') { Add-Content $env:GITHUB_ENV 'PROJ_DIR=.' }
+          elseif (Test-Path 'crsed-console\crsed-console.vcxproj') { Add-Content $env:GITHUB_ENV 'PROJ_DIR=crsed-console' }
+          else { throw 'crsed-console.vcxproj not found' }
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build app
+        shell: pwsh
+        run: |
+          $proj = Join-Path $env:PROJ_DIR 'crsed-console.vcxproj'
+          msbuild $proj /p:Configuration=Release /p:Platform=x64 /m /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed $LASTEXITCODE" }
+
+      - name: Collect exe
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:PROJ_DIR 'bin\Release\crsed-console.exe'
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item $exe 'out\crsed-console.exe'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crsed-console-x64
+          path: out/crsed-console.exe
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- 内核驱动
+  driver:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate driver
+        shell: pwsh
+        run: |
+          if (Test-Path 'driver\crsed_rw.vcxproj') { Add-Content $env:GITHUB_ENV 'DRV_DIR=driver' }
+          elseif (Test-Path 'crsed_rw.vcxproj') { Add-Content $env:GITHUB_ENV 'DRV_DIR=.' }
+          else { throw 'crsed_rw.vcxproj not found (driver folder missing?)' }
+
+      - name: Setup MSVC env
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build drivers with cl + link
+        shell: pwsh
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          if (-not (Test-Path $kits)) { throw "Windows Kits not found on runner" }
+          $ver = Get-ChildItem "$kits\Include" -Directory | Sort-Object Name -Descending |
+                 Where-Object { Test-Path "$kits\Lib\$($_.Name)\km\x64\ntoskrnl.lib" } | Select-Object -First 1
+          if (-not $ver) { throw "WDK km headers/libs not found" }
+          $inc  = "$kits\Include\$($ver.Name)"
+          $lib  = "$kits\Lib\$($ver.Name)\km\x64"
+          Write-Host "WDK $($ver.Name)"
+
+          Push-Location $env:DRV_DIR
+          New-Item -ItemType Directory -Force -Path bin\Release | Out-Null
+
+          foreach ($src in @('crsed_rw', 'blank_test')) {
+            cl /nologo /c /O2 /GS- /Gs9999999 /Zl /D_WIN64 /DAMD64 /DNDEBUG /D_UNICODE /DUNICODE `
+               /I"$inc\km" /I"$inc\km\crt" /I"$inc\shared" "$src.c" "/Fo:bin\Release\$src.obj"
+            if ($LASTEXITCODE -ne 0) { throw "cl $src failed" }
+            link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /NODEFAULTLIB `
+               /LIBPATH:"$lib" "/OUT:bin\Release\$src.sys" "bin\Release\$src.obj" ntoskrnl.lib
+            if ($LASTEXITCODE -ne 0) { throw "link $src failed" }
+          }
+          Pop-Location
+
+          $out = Join-Path $env:GITHUB_WORKSPACE 'out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item (Join-Path $env:DRV_DIR 'bin\Release\crsed_rw.sys')   (Join-Path $out 'crsed_rw_unsigned.sys')
+          Copy-Item (Join-Path $env:DRV_DIR 'bin\Release\blank_test.sys') (Join-Path $out 'blank_test_unsigned.sys')
+          Get-ChildItem $out | Select-Object Name, Length
+
+      - name: Create test certificate
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate `
+            -Subject "CN=CRSED RW Test Signing" `
+            -Type CodeSigningCert `
+            -KeyUsage DigitalSignature `
+            -KeyExportPolicy Exportable `
+            -KeyLength 2048 `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3,1.3.6.1.4.1.311.61.1.1") `
+            -NotAfter (Get-Date).AddYears(5)
+          Write-Host "thumbprint $($cert.Thumbprint)"
+          Export-Certificate -Cert $cert -FilePath out\crsed_test.cer | Out-Null
+          $pw = ConvertTo-SecureString -String 'crsed' -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath out\crsed_test.pfx -Password $pw | Out-Null
+
+      - name: Sign crsed_rw
+        shell: pwsh
+        run: |
+          Copy-Item out\crsed_rw_unsigned.sys out\crsed_rw.sys
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+                      Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $signtool) { throw "signtool not found" }
+          & $signtool.FullName sign /fd SHA256 /s My /n "CRSED RW Test Signing" /v out\crsed_rw.sys
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          Get-ChildItem out | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crsed_rw-signed
+          path: |
+            out/crsed_rw.sys
+            out/crsed_rw_unsigned.sys
+            out/crsed_test.cer
+            out/crsed_test.pfx
+            out/blank_test_unsigned.sys
+          if-no-files-found: error
