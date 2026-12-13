@@ -764,7 +764,7 @@ void PageAim(crs::Instakill& ik) {
             if (Chip("胸部", &chest)) { o.aimHead = false; changed = true; }
         }
     }
-    panelEnd(p2);
+    panelEnd(p);
 
     // ---- 统计 ----
     const aim::Stats st = aim::GetStats();
