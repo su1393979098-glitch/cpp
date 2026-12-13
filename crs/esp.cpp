@@ -222,40 +222,6 @@ bool BuildCache(uint64_t base) {
     std::vector<uint32_t> hashes(compSpan);
     if (!ReadBlockResilient(hashesT, hashes.data(), (size_t)compSpan * 4)) return false;
 
-    // ================= 组件探针 =================
-    // 哈希 = FNV-1（先乘 0x01000193 再异或），对组件名直接算，已用 gun__recoilAmount /
-    // gun__spreadMult / transform / team / eid 五个已知值验证过。
-    struct Watch { const char* name; uint32_t hash; };
-    static const Watch kW[] = {
-        { "human_net_phys",      0x3AA0769B },  // 枪口方向/后坐力（参考项目 gunDir=+0x66C）
-        { "human_phys",          0x71A313EB },
-        { "camera_look_at",      0x260B3452 },
-        { "camera_accurate_pos", 0xCB3D6666 },
-        { "camera_active",       0x5D78CBAD },
-        { "camera_target",       0xE05B36A0 },
-        { "animchar_node_wtm",   0x568A6D8E },  // 骨骼世界矩阵（瞄头用）
-        { "animchar_bbox",       0x9DD388D8 },
-        { "animchar",            0x3A42F0AE },
-        { "player_name",         0x2222C908 },
-        { "gun__recoilAmount",   0x6695537D },
-        { "gun__spreadMult",     0xB298A258 },
-        { "shooter",             0x9A2DDD0F },
-        { "gun_shoot",           0xD080F3A9 },
-    };
-    const int kWatchCount = (int)(sizeof(kW) / sizeof(kW[0]));
-
-    fprintf(f, "\n=== component probe (numComps=%u) ===\n", numComps);
-    int watchIdx[64];
-    for (int w = 0; w < kWatchCount && w < 64; ++w) {
-        watchIdx[w] = -1;
-        for (uint32_t i = 0; i < compSpan; ++i) {
-            if (hashes[i] == kW[w].hash) { watchIdx[w] = (int)i; break; }
-        }
-        fprintf(f, "  %-20s 0x%08X  %s", kW[w].name, kW[w].hash,
-                watchIdx[w] >= 0 ? "存在 compIdx=" : "不存在");
-        if (watchIdx[w] >= 0) fprintf(f, "%d\n", watchIdx[w]);
-        else                  fprintf(f, "\n");
-    }
 
     for (int arch = 0; arch < kMaxArch; ++arch) {
         uint64_t block = 0;
@@ -1112,6 +1078,41 @@ bool DumpStructure(const char* path) {
         fprintf(f, "read hashes failed\n");
         fclose(f);
         return true;
+    }
+
+    // ================= 组件探针 =================
+    // 哈希 = FNV-1（先乘 0x01000193 再异或），对组件名直接算，已用 gun__recoilAmount /
+    // gun__spreadMult / transform / team / eid 五个已知值验证过。
+    struct Watch { const char* name; uint32_t hash; };
+    static const Watch kW[] = {
+        { "human_net_phys",      0x3AA0769B },  // 枪口方向/后坐力（参考项目 gunDir=+0x66C）
+        { "human_phys",          0x71A313EB },
+        { "camera_look_at",      0x260B3452 },
+        { "camera_accurate_pos", 0xCB3D6666 },
+        { "camera_active",       0x5D78CBAD },
+        { "camera_target",       0xE05B36A0 },
+        { "animchar_node_wtm",   0x568A6D8E },  // 骨骼世界矩阵（瞄头用）
+        { "animchar_bbox",       0x9DD388D8 },
+        { "animchar",            0x3A42F0AE },
+        { "player_name",         0x2222C908 },
+        { "gun__recoilAmount",   0x6695537D },
+        { "gun__spreadMult",     0xB298A258 },
+        { "shooter",             0x9A2DDD0F },
+        { "gun_shoot",           0xD080F3A9 },
+    };
+    const int kWatchCount = (int)(sizeof(kW) / sizeof(kW[0]));
+
+    fprintf(f, "\n=== component probe (numComps=%u) ===\n", numComps);
+    int watchIdx[64];
+    for (int w = 0; w < kWatchCount && w < 64; ++w) {
+        watchIdx[w] = -1;
+        for (uint32_t i = 0; i < compSpan; ++i) {
+            if (hashes[i] == kW[w].hash) { watchIdx[w] = (int)i; break; }
+        }
+        fprintf(f, "  %-20s 0x%08X  %s", kW[w].name, kW[w].hash,
+                watchIdx[w] >= 0 ? "存在 compIdx=" : "不存在");
+        if (watchIdx[w] >= 0) fprintf(f, "%d\n", watchIdx[w]);
+        else                  fprintf(f, "\n");
     }
 
     int total = 0, withTf = 0, players = 0, items = 0, big = 0;
