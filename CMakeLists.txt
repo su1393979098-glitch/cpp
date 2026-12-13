@@ -20,6 +20,7 @@ add_executable(crsed-console WIN32
     mem/phys_mem.cpp
     mem/gdrv.cpp
     mem/gdrv_blob.cpp
+    mem/crsed_drv.cpp
     crs/ecs.cpp
     crs/instakill.cpp
     ui/panel.cpp
