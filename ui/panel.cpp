@@ -131,15 +131,7 @@ void DrawPanel(crs::Instakill& ik) {
         Row("说明", phys::LastError(), Theme::TextDim);
     }
 
-    // 驱动 / 附加 两个按钮（没有通道就没法干活）
-    // 只在"没附加、且 R3 也没加载"时给这个按钮：crsd/gdrv 通道下它按了也不会成功
-    if (!loaded && !attached) {
-        if (ImGui::Button("加载驱动", ImVec2(150, 28))) {
-            if (phys::LoadDriver()) ik.Log("驱动加载成功");
-            else ik.Log("驱动加载失败：%s", phys::LastError());
-        }
-        ImGui::SameLine();
-    }
+    // 附加按钮（驱动用上面「驱动管理」区，这里只管附加）
     if (!attached) {
         if (ImGui::Button("附加游戏", ImVec2(150, 28))) {
             if (phys::Attach(crs::kExe)) ik.Log("附加成功：pid=%lu base=0x%llX",

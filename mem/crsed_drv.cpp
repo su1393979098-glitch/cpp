@@ -393,7 +393,28 @@ int CleanupStale() {
     for (size_t i = 0; i < stale.size(); ++i) {
         if (DeleteServiceByName(stale[i].c_str())) ++removed;
     }
-    SetErr("清理残留服务：扫描到 %d 个，删除 %d 个", (int)stale.size(), removed);
+
+    // 老 R3 兜底通道（PM_Load）留下的垃圾：服务名固定，驱动文件丢在 %TEMP%\DXC_*.sys
+    static const char* kR3Names[] = { "CR3Driver", "DirectXCache" };
+    for (int i = 0; i < 2; ++i) {
+        if (DeleteServiceByName(kR3Names[i])) ++removed;
+    }
+    int tmpFiles = 0;
+    char tmp[MAX_PATH] = {};
+    if (GetTempPathA(MAX_PATH, tmp) > 0) {
+        std::string pattern = std::string(tmp) + "DXC_*.sys";
+        WIN32_FIND_DATAA fd = {};
+        HANDLE hf = FindFirstFileA(pattern.c_str(), &fd);
+        if (hf != INVALID_HANDLE_VALUE) {
+            do {
+                std::string full = std::string(tmp) + fd.cFileName;
+                if (DeleteFileA(full.c_str())) ++tmpFiles;
+            } while (FindNextFileA(hf, &fd));
+            FindClose(hf);
+        }
+    }
+
+    SetErr("清理残留：服务扫描 %d / 删除 %d，临时驱动删除 %d", (int)stale.size(), removed, tmpFiles);
     return removed;
 }
 

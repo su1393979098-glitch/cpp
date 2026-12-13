@@ -253,11 +253,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             }
         } else {
             ik.Log("附加失败：%s（进图后会自动重连）", phys::LastError());
-            // 所有内核通道都走不通时，才补试一次老 R3 驱动（被吊销，通常也失败）
-            if (!phys::Loaded() && phys::LoadDriver()) {
-                ik.Log("R3 驱动加载成功：%s", phys::LastError());
-                if (phys::Attach(crs::kExe)) ik.Log("已附加：%s", phys::LastError());
-            }
+            // 不再尝试老 R3 驱动：它签名被吊销注定失败，而且每次尝试都会往 %TEMP% 释放
+            // 一个 DXC_*.sys 再建 CR3Driver/DirectXCache 两个服务 → 系统里堆垃圾。
+            // 现在只有两条路：我们自己的驱动（crsd）→ gdrv 兜底 → 用户态。
         }
     }
 
