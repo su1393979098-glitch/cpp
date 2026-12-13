@@ -151,8 +151,13 @@ jobs:
           $env:INCLUDE = ($incList -join ';') + ';' + $env:INCLUDE
           $env:LIB     = $libDir + ';' + $env:LIB
 
+          # 同时准备 -I 参数（路径里没有空格，所以不要加内嵌引号）
+          $incArgs = @()
+          foreach ($p in $incList) { $incArgs += "-I$p" }
+
           Write-Host "INCLUDE = $env:INCLUDE"
           Write-Host "LIB     = $env:LIB"
+          Write-Host "incArgs = $($incArgs -join ' ')"
           Write-Host "ntddk.h in kmInc? $(Test-Path (Join-Path $kmInc 'ntddk.h'))"
 
           # ---- 编译 ----
@@ -163,18 +168,25 @@ jobs:
             if (-not (Test-Path "$src.c")) { throw "$src.c 不在 $env:DRV_DIR 里" }
 
             $clArgs = @('/nologo','/c','/O2','/GS-','/Gs9999999','/Zl',
-                        '/D_WIN64','/DAMD64','/DNDEBUG','/D_UNICODE','/DUNICODE',
-                        "$src.c", "/Fo:bin\Release\$src.obj")
-            Write-Host "cl $src ..."
+                        '/D_WIN64','/DAMD64','/DNDEBUG','/D_UNICODE','/DUNICODE') +
+                      $incArgs +
+                      @("$src.c", "/Fo:bin\Release\$src.obj")
+
+            Write-Host "== cl $src =="
+            Write-Host ("cl " + ($clArgs -join ' '))
             & cl @clArgs
             if ($LASTEXITCODE -ne 0) {
-              Write-Host "--- INCLUDE 内容 ---"; Write-Host $env:INCLUDE
-              Write-Host "--- kmInc 目录 ---"; Get-ChildItem $kmInc -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty Name
+              Write-Host "--- INCLUDE ---"; Write-Host $env:INCLUDE
+              Write-Host "--- kmInc 里有没有 ntddk.h ---"
+              Get-ChildItem $kmInc -Filter 'ntddk.h' -ErrorAction SilentlyContinue | Select-Object FullName
               throw "cl $src failed ($LASTEXITCODE)"
             }
 
-            & link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /NODEFAULTLIB `
-                "/OUT:bin\Release\$src.sys" "bin\Release\$src.obj" ntoskrnl.lib
+            $linkArgs = @('/nologo','/DRIVER','/SUBSYSTEM:NATIVE','/ENTRY:DriverEntry','/NODEFAULTLIB',
+                          "/LIBPATH:$libDir", "/OUT:bin\Release\$src.sys",
+                          "bin\Release\$src.obj", 'ntoskrnl.lib')
+            Write-Host ("link " + ($linkArgs -join ' '))
+            & link @linkArgs
             if ($LASTEXITCODE -ne 0) { throw "link $src failed ($LASTEXITCODE)" }
             Write-Host "built bin\Release\$src.sys ($((Get-Item "bin\Release\$src.sys").Length) bytes)"
           }
