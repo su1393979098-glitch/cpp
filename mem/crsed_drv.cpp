@@ -177,7 +177,19 @@ Status QueryStatus() {
     }
 
     SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CONNECT);
-    s.isAdmin = (scm != nullptr);
+    // 注意：SC_MANAGER_CONNECT 非管理员也能打开，不能拿它当"是否管理员"。
+    // 真正的判据是进程令牌的提权状态。
+    {
+        HANDLE tok = nullptr;
+        TOKEN_ELEVATION te = {};
+        DWORD len = 0;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+            if (GetTokenInformation(tok, TokenElevation, &te, sizeof(te), &len)) {
+                s.isAdmin = (te.TokenIsElevated != 0);
+            }
+            CloseHandle(tok);
+        }
+    }
     if (scm) {
         SC_HANDLE svc = OpenServiceA(scm, kServiceName, SERVICE_QUERY_STATUS);
         if (svc) {
