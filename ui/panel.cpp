@@ -361,6 +361,9 @@ void DrawPanel(crs::Instakill& ik) {
                       s.archPlayers, s.archItems, s.maxAdo, s.truncated ? "（超读窗）" : "");
         Row("archetype", buf, Theme::TextDim);
 
+        std::snprintf(buf, sizeof(buf), "建缓存 %d ms ｜ 单帧 %.1f ms", s.buildMs, s.frameMs);
+        Row("耗时", buf, (s.frameMs > 25.0f) ? Theme::Warning : Theme::TextDim);
+
         if (ImGui::Button("导出结构（esp-struct.txt）", ImVec2(230, 26))) {
             const bool ok = esp::DumpStructure("esp-struct.txt");
             ik.Log(ok ? "结构已导出：程序同目录的 esp-struct.txt" : "结构导出失败（未附加？）");

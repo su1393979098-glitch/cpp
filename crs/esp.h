@@ -52,6 +52,8 @@ struct Stats {
     int   selfTeam     = -1;
     float camX = 0.0f, camY = 0.0f, camZ = 0.0f;
     float fps  = 0.0f;
+    int   buildMs = 0;           // 上一次重建 archetype 缓存耗时
+    float frameMs = 0.0f;        // 单帧采集+绘制耗时（指数平滑）
     unsigned maxAdo = 0;         // 全表列索引总数（真实对局十万级）
     bool     truncated = false;  // 超出读窗（正常不该发生）
     char  note[192] = { 0 };

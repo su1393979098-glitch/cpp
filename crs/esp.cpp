@@ -98,6 +98,26 @@ bool ReadBlock(uint64_t a, void* dst, size_t n) {
     return phys::Read(a, dst, n);
 }
 
+// 大块读容错：ECS 的列元数据表是堆上的大块，整段读只要中间有一页没映射就整体失败。
+// 失败就退化成 64KB 分块读，坏块填 0 —— 这样"偶尔读失败"不会让整张缓存建不起来。
+bool ReadBlockResilient(uint64_t a, void* dst, size_t n) {
+    if (!a || !dst || !n) return false;
+    if (ReadBlock(a, dst, n)) return true;
+
+    unsigned char* p = (unsigned char*)dst;
+    const size_t kChunk = 64 * 1024;
+    bool any = false;
+    for (size_t off = 0; off < n; off += kChunk) {
+        const size_t len = (n - off < kChunk) ? (n - off) : kChunk;
+        if (ReadBlock(a + off, p + off, len)) {
+            any = true;
+        } else {
+            std::memset(p + off, 0, len);
+        }
+    }
+    return any;
+}
+
 // 24 字节 inline 字符串（SSO）：buf[23] < 0 时前 8 字节是堆指针
 std::string ReadEcsString(uint64_t addr) {
     unsigned char buf[24] = {};
@@ -179,8 +199,8 @@ bool BuildCache(uint64_t base) {
 
     std::vector<unsigned char> desc((size_t)kMaxArch * 32);
     std::vector<unsigned char> offs((size_t)(kMaxArch + 1) * 4);
-    if (!ReadBlock(archDesc, desc.data(), desc.size())) return false;
-    if (!ReadBlock(archOff, offs.data(), offs.size())) return false;
+    if (!ReadBlockResilient(archDesc, desc.data(), desc.size())) return false;
+    if (!ReadBlockResilient(archOff, offs.data(), offs.size())) return false;
 
     uint32_t maxAdo = 0;
     for (int a = 0; a <= kMaxArch; ++a) {
@@ -194,13 +214,13 @@ bool BuildCache(uint64_t base) {
     g_stats.truncated = (maxAdo > kAdoCap);
 
     std::vector<unsigned char> ci((size_t)adoSpan * 2), st((size_t)adoSpan * 2), sz((size_t)adoSpan * 2);
-    if (!ReadBlock(compIdxT, ci.data(), ci.size())) return false;
-    if (!ReadBlock(strideT,  st.data(), st.size())) return false;
-    if (!ReadBlock(sizeT,    sz.data(), sz.size())) return false;
+    if (!ReadBlockResilient(compIdxT, ci.data(), ci.size())) return false;
+    if (!ReadBlockResilient(strideT,  st.data(), st.size())) return false;
+    if (!ReadBlockResilient(sizeT,    sz.data(), sz.size())) return false;
 
     const uint32_t compSpan = (numComps < (uint32_t)kMaxComps) ? numComps : (uint32_t)kMaxComps;
     std::vector<uint32_t> hashes(compSpan);
-    if (!ReadBlock(hashesT, hashes.data(), (size_t)compSpan * 4)) return false;
+    if (!ReadBlockResilient(hashesT, hashes.data(), (size_t)compSpan * 4)) return false;
 
     for (int arch = 0; arch < kMaxArch; ++arch) {
         uint64_t block = 0;
@@ -921,17 +941,24 @@ void Loop() {
         ReadBlock(base + RVA_CAMPOS, cam, 12);
 
         const uint64_t now = GetTickCount64();
-        if (!g_cache.valid || g_cache.base != base || (now - lastBuild) > 3000) {
+        // 缓存为空 / 还没扫到人时用 500ms 快速重建，正常 3s —— 首帧出框更快
+        const bool cacheEmpty = (!g_cache.valid || g_cache.players.empty());
+        const uint64_t rescanMs = cacheEmpty ? 500ull : 3000ull;
+        if (!g_cache.valid || g_cache.base != base || (now - lastBuild) > rescanMs) {
+            const uint64_t t0b = GetTickCount64();
             BuildCache(base);
+            g_stats.buildMs = (int)(GetTickCount64() - t0b);
             lastBuild = now;
         }
 
+        const uint64_t f0 = GetTickCount64();
         boxes.clear();
         if (g_opt.players) CollectPlayers(view, proj, cw, ch, cam, boxes);
         if (g_opt.items)   CollectItems(view, proj, cw, ch, cam, boxes);
 
         DrawFrame(boxes);
         OverlayPresent(org.x, org.y);
+        g_stats.frameMs = g_stats.frameMs * 0.9f + (float)(GetTickCount64() - f0) * 0.1f;
 
         g_stats.attached = true;
         g_stats.archPlayers = (int)g_cache.players.size();
