@@ -179,6 +179,8 @@ struct Cache {
     uint64_t base = 0;
     uint64_t camTf = 0;        // 相机实体 transform 旋转区地址（写视角用）
     bool     camFound = false;
+    uint64_t gunTf = 0;        // 武器/准星实体 transform 旋转区（准星基准用）
+    bool     gunFound = false;
     std::vector<ArchInfo> players;
     std::vector<ArchInfo> items;
 };
@@ -190,6 +192,8 @@ bool BuildCache(uint64_t base) {
     g_cache.items.clear();
     g_cache.camTf = 0;
     g_cache.camFound = false;
+    g_cache.gunTf = 0;
+    g_cache.gunFound = false;
     g_cache.valid = false;
     g_cache.base = base;
 
@@ -293,11 +297,15 @@ bool BuildCache(uint64_t base) {
                     for (uint32_t row = 0; row < count; ++row) {
                         float p[3];
                         std::memcpy(p, tfb.data() + (size_t)row * 48 + kPosOffset, 12);
-                        if (std::fabs(p[0] - cp[0]) < 0.05f && std::fabs(p[1] - cp[1]) < 0.05f &&
-                            std::fabs(p[2] - cp[2]) < 0.05f) {
+                        const float dx = p[0] - cp[0], dy = p[1] - cp[1], dz = p[2] - cp[2];
+                        const float dd = std::sqrt(dx*dx + dy*dy + dz*dz);
+                        if (dd < 0.05f) {
                             g_cache.camTf = block + (uint64_t)ai.tf.stride * ai.cap + (uint64_t)row * 48;
                             g_cache.camFound = true;
-                            break;
+                        } else if (!g_cache.gunFound && dd > 0.05f && dd < 0.8f && ncol <= 400) {
+                            // 相机前方的武器实体：准星跟着它走
+                            g_cache.gunTf = block + (uint64_t)ai.tf.stride * ai.cap + (uint64_t)row * 48;
+                            g_cache.gunFound = true;
                         }
                     }
                 }
@@ -689,7 +697,8 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
     g_stats.entsPlayers = 0;
     std::vector<aim::Candidate> aimList;
     if (!g_cache.valid) {
-        aim::SubmitFrame(nullptr, 0, 0, 0, -1, nullptr, 0);
+        aim::FrameInfo fi;
+    aim::SubmitFrame(nullptr, 0, fi);
         return;
     }
 
@@ -830,8 +839,33 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         aimList.push_back(ac);
     }
 
-    aim::SubmitFrame(aimList.empty() ? nullptr : aimList.data(), (int)aimList.size(),
-                     w, h, g_stats.selfTeam, cam, g_cache.camTf);
+    // 瞄准基准：用武器准星（准星会随武器漂移，屏幕中心会偏）
+    float crossX = 0.0f, crossY = 0.0f;
+    bool  crossValid = false;
+    if (g_opt.crossFromGun && g_cache.gunFound) {
+        float g[12] = {};
+        if (ReadBlock(g_cache.gunTf, g, sizeof(g))) {
+            const float cf[3] = { -view.m[8], -view.m[9], -view.m[10] };  // 相机前向
+            float f[3] = { g[6], g[7], g[8] };                            // 武器第 3 行
+            const float dt = f[0]*cf[0] + f[1]*cf[1] + f[2]*cf[2];
+            const float sgn = (dt < 0.0f) ? -1.0f : 1.0f;
+            const float fxp = g[9]  + f[0]*sgn*100.0f;
+            const float fyp = g[10] + f[1]*sgn*100.0f;
+            const float fzp = g[11] + f[2]*sgn*100.0f;
+            float sx = 0.0f, sy = 0.0f;
+            if (Project(fxp, fyp, fzp, view, proj, w, h, sx, sy)) {
+                crossX = sx; crossY = sy; crossValid = true;
+            }
+        }
+    }
+
+    aim::FrameInfo fi;
+    fi.screenW = w; fi.screenH = h; fi.selfTeam = g_stats.selfTeam;
+    fi.camPos[0] = cam[0]; fi.camPos[1] = cam[1]; fi.camPos[2] = cam[2];
+    fi.camTf = g_cache.camTf;
+    fi.gunTf = g_cache.gunTf;
+    fi.crossX = crossX; fi.crossY = crossY; fi.crossValid = crossValid;
+    aim::SubmitFrame(aimList.empty() ? nullptr : aimList.data(), (int)aimList.size(), fi);
 }
 
 void CollectItems(const Mat4& view, const Mat4& proj, int w, int h,

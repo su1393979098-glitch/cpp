@@ -36,6 +36,9 @@ uint64_t g_frameTick = 0;
 uint64_t g_frameMs = 0;   // 最近一次提交的时间戳
 float    g_camPos[3] = { 0, 0, 0 };
 uint64_t g_camTf = 0;     // 相机实体 transform 的旋转区地址
+uint64_t g_gunTf = 0;     // 武器实体 transform 的旋转区地址
+float    g_crossX = 0.0f, g_crossY = 0.0f;
+bool     g_crossValid = false;
 
 int KeyVk(int sel) {
     switch (sel) {
@@ -75,10 +78,10 @@ void SendMouseMove(float dx, float dy) {
 // 相机实体 transform 的第 3 行 = 前进方向（CE 实测：与本机朝向点积 0.894）
 // 我们只写 3x3 旋转（+0..+36），位置行不碰。
 // 游戏每帧会重写相机，所以必须高频写；实测 2ms 一次能占到 85%。
-bool WriteCameraAim(float tx, float ty, float tz, float maxDeg) {
-    if (!g_camTf) return false;
+bool WriteBasisAt(uint64_t addr, float tx, float ty, float tz, float maxDeg) {
+    if (!addr) return false;
     float buf[48] = {};
-    if (!phys::Read(g_camTf, buf, sizeof(buf))) return false;
+    if (!phys::Read(addr, buf, sizeof(buf))) return false;
 
     const float fw[3] = { buf[6], buf[7], buf[8] };      // 当前第 3 行
     float d[3] = { tx - g_camPos[0], ty - g_camPos[1], tz - g_camPos[2] };
@@ -114,7 +117,7 @@ bool WriteCameraAim(float tx, float ty, float tz, float maxDeg) {
     r[2] = u[0]*d[1] - u[1]*d[0];
 
     float out[9] = { r[0], r[1], r[2], u[0], u[1], u[2], d[0], d[1], d[2] };
-    return phys::Write(g_camTf, out, sizeof(out));
+    return phys::Write(addr, out, sizeof(out));
 }
 
 void SetNote(const char* fmt, ...) {
@@ -172,12 +175,19 @@ void Loop() {
         // 取候选
         std::vector<Candidate> list;
         int sw = 0, sh = 0, selfTeam = -1;
+        bool crossValid = false;
+        float crossX = 0.0f, crossY = 0.0f;
+        uint64_t gunTf = 0;
         {
             std::lock_guard<std::mutex> lk(g_mtx);
             list = g_cands;
             sw = g_scrW;
             sh = g_scrH;
             selfTeam = g_selfTeam;
+            crossValid = g_crossValid;
+            crossX = g_crossX;
+            crossY = g_crossY;
+            gunTf = g_gunTf;
         }
         g_stats.candidates = (int)list.size();
         g_stats.screenW = sw;
@@ -203,7 +213,11 @@ void Loop() {
             continue;
         }
 
-        const float cx = sw * 0.5f, cy = sh * 0.5f;
+        // 瞄准基准：游戏准星（会漂移）优先，没有就用屏幕中心
+        const float cx = (crossValid ? crossX : sw * 0.5f);
+        const float cy = (crossValid ? crossY : sh * 0.5f);
+        g_stats.crossValid = crossValid;
+        g_stats.crossX = cx; g_stats.crossY = cy;
         float bestScore = 1e9f, bx = 0.0f, by = 0.0f, bdist = 0.0f;
         int   bestIdx   = -1;
         int   hiddenCount = 0;
@@ -257,7 +271,9 @@ void Loop() {
         // 视角锁定模式：直接写相机旋转，不动鼠标
         if (o.cameraWrite) {
             const Candidate* tc = &list[bestIdx];
-            if (WriteCameraAim(tc->wx, tc->wy, tc->wz, o.camMaxDeg)) {
+            bool camOk = WriteBasisAt(g_camTf, tc->wx, tc->wy, tc->wz, o.camMaxDeg);
+            if (camOk && o.writeGun && gunTf) WriteBasisAt(gunTf, tc->wx, tc->wy, tc->wz, o.camMaxDeg);
+            if (camOk) {
                 ++g_stats.camWrites;
                 g_stats.camWriting = true;
                 g_stats.engaged = true;
@@ -291,17 +307,22 @@ void Loop() {
 } // namespace
 
 // ---------------------------------------------------------------- 对外
-void SubmitFrame(const Candidate* list, int n, int screenW, int screenH, int selfTeam,
-                 const float camPos[3], uint64_t camTfAddr) {
+void SubmitFrame(const Candidate* list, int n, const FrameInfo& info) {
     std::lock_guard<std::mutex> lk(g_mtx);
     g_cands.clear();
     if (list && n > 0) g_cands.assign(list, list + n);
-    g_scrW = screenW;
-    g_scrH = screenH;
-    g_selfTeam = selfTeam;
+    g_scrW = info.screenW;
+    g_scrH = info.screenH;
+    g_selfTeam = info.selfTeam;
     g_frameMs = GetTickCount64();
-    if (camPos) { g_camPos[0] = camPos[0]; g_camPos[1] = camPos[1]; g_camPos[2] = camPos[2]; }
-    g_camTf = camTfAddr;
+    g_camPos[0] = info.camPos[0];
+    g_camPos[1] = info.camPos[1];
+    g_camPos[2] = info.camPos[2];
+    g_camTf = info.camTf;
+    g_gunTf = info.gunTf;
+    g_crossX = info.crossX;
+    g_crossY = info.crossY;
+    g_crossValid = info.crossValid;
     ++g_frameTick;
 }
 

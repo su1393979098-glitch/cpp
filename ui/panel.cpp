@@ -395,6 +395,7 @@ void PageEsp(crs::Instakill& ik) {
     if (ImGui::Checkbox("只画地面物品", &o.itemsOnGround)) changed = true;
     if (ImGui::Checkbox("隐藏未知物品", &o.hideUnknown)) changed = true;
     if (ImGui::Checkbox("只画可见目标（不穿墙）", &o.onlyVisible)) changed = true;
+    if (ImGui::Checkbox("准星基准（跟武器漂移）", &o.crossFromGun)) changed = true;
     panelEnd(p);
 
     // 右栏：距离/队伍/自检
@@ -744,6 +745,7 @@ void PageAim(crs::Instakill& ik) {
         if (ImGui::Checkbox("跳过队友", &o.skipTeammates)) changed = true;
         if (ImGui::Checkbox("只瞄可见目标（隔墙不瞄）", &o.onlyVisible)) changed = true;
         if (ImGui::Checkbox("视角锁定（写相机，最准）", &o.cameraWrite)) changed = true;
+        if (ImGui::Checkbox("同时写武器朝向（更准）", &o.writeGun)) changed = true;
     }
     panelEnd(p);
 
