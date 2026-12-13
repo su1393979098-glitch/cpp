@@ -11,9 +11,10 @@
 #
 # usage (admin):
 #   powershell -ExecutionPolicy Bypass -File driver\ioctl_ping.ps1
-#   powershell -ExecutionPolicy Bypass -File driver\ioctl_ping.ps1 -Device '\\.\WinCacheMgr'
 #
 # ASCII only on purpose: PS 5.1 reads .ps1 as GBK when there is no BOM.
+# NOTE: use decimal access masks - in PS 5.1 the literal 0x80000000 parses as a
+# negative Int32 and the [uint32] cast then fails ("too large or small").
 # ============================================================================
 
 param(
@@ -46,10 +47,10 @@ $IOCTL_READ  = [uint32]0x222004
 $IOCTL_WRITE = [uint32]0x222008
 $IOCTL_PING  = [uint32]0x22200C
 
-$GENERIC_READ  = [uint32]0x80000000
-$GENERIC_WRITE = [uint32]0x40000000
-$OPEN_EXISTING = [uint32]3
-$SHARE_ALL     = [uint32]3     # FILE_SHARE_READ | FILE_SHARE_WRITE（控制台开着时也能连）
+$GENERIC_READ   = [uint32]2147483648    # 0x80000000
+$GENERIC_WRITE  = [uint32]1073741824    # 0x40000000
+$OPEN_EXISTING  = [uint32]3
+$SHARE_ALL      = [uint32]3             # FILE_SHARE_READ | FILE_SHARE_WRITE
 
 $SELF = $PID
 
