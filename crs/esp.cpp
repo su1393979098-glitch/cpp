@@ -1181,6 +1181,19 @@ bool DumpStructure(const char* path) {
         { "gun__spreadMult",     0xB298A258 },
         { "shooter",             0x9A2DDD0F },
         { "gun_shoot",           0xD080F3A9 },
+        // 可见性候选（外置进程没法调游戏射线函数，只能找游戏自己的可见性标志）
+        { "animchar_visible", 0x89316681 },
+        { "visible", 0x706CF471 },
+        { "occluded", 0x071FD3C2 },
+        { "is_visible", 0x51B493F2 },
+        { "visibility", 0xCE96DD39 },
+        { "rendered", 0x668B41A6 },
+        { "animchar_rendered", 0x9D9C4116 },
+        { "dynmodel_visible", 0x11E94FE6 },
+        { "gameprops", 0xE09976FB },
+        { "rendinst_visible", 0x18125B3F },
+        { "animchar_occluded", 0xD6660712 },
+        { "camera_visible", 0x51D24743 },
     };
     const int kWatchCount = (int)(sizeof(kW) / sizeof(kW[0]));
 

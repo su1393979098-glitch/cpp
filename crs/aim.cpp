@@ -33,6 +33,7 @@ std::vector<Candidate> g_cands;
 int  g_scrW = 0, g_scrH = 0;
 int  g_selfTeam = -1;
 uint64_t g_frameTick = 0;
+uint64_t g_frameMs = 0;   // 最近一次提交的时间戳
 
 int KeyVk(int sel) {
     switch (sel) {
@@ -132,6 +133,19 @@ void Loop() {
         g_stats.screenW = sw;
         g_stats.screenH = sh;
 
+        // 数据过期（透视被关掉 / 采集线程停了）：绝不能拿旧坐标继续推鼠标，
+        // 否则准星会一直往最后那个方向飘 —— 这就是"关掉 ESP 后往天上瞄"的原因。
+        const uint64_t age = (g_frameMs && GetTickCount64() > g_frameMs)
+                           ? (GetTickCount64() - g_frameMs) : 999999ull;
+        g_stats.ageMs = (int)(age > 999999ull ? 999999 : age);
+        if (age > 250ull) {
+            g_stats.engaged = false;
+            accX = accY = 0.0f;
+            SetNote("候选数据过期 %llu ms（透视采集没在跑）", (unsigned long long)age);
+            Sleep(o.intervalMs > 4 ? o.intervalMs : 4);
+            continue;
+        }
+
         if (sw <= 0 || sh <= 0 || list.empty()) {
             g_stats.engaged = false;
             SetNote("没有候选（透视要开着才会采集）");
@@ -214,6 +228,7 @@ void SubmitFrame(const Candidate* list, int n, int screenW, int screenH, int sel
     g_scrW = screenW;
     g_scrH = screenH;
     g_selfTeam = selfTeam;
+    g_frameMs = GetTickCount64();
     ++g_frameTick;
 }
 

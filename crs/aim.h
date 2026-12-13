@@ -40,6 +40,7 @@ struct Stats {
     float targetDist = 0.0f;
     int   sends      = 0;          // 累计发送次数
     int   screenW    = 0;
+    int   ageMs      = 0;          // 候选数据的年龄（毫秒）
     int   screenH    = 0;
     char  note[160]  = { 0 };
 };
