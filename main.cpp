@@ -81,10 +81,10 @@ static bool SaveBackbufferToPng(const wchar_t* path) {
         D3D11_MAPPED_SUBRESOURCE ms = {};
         if (SUCCEEDED(g_pd3dDeviceContext->Map(staging, 0, D3D11_MAP_READ, 0, &ms))) {
             const INT w = (INT)desc.Width, h = (INT)desc.Height;
-            Gdiplus::Bitmap bmp(w, h, Gdiplus::PixelFormat32bppARGB);
+            Gdiplus::Bitmap bmp(w, h, PixelFormat32bppARGB);
             Gdiplus::BitmapData bd = {};
             Gdiplus::Rect rc(0, 0, w, h);
-            if (bmp.LockBits(&rc, Gdiplus::ImageLockModeWrite, Gdiplus::PixelFormat32bppARGB, &bd) == Gdiplus::Ok) {
+            if (bmp.LockBits(&rc, Gdiplus::ImageLockModeWrite, PixelFormat32bppARGB, &bd) == Gdiplus::Ok) {
                 const bool bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
                                    desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
                 for (INT y = 0; y < h; ++y) {
