@@ -168,14 +168,14 @@ jobs:
             '/D_WIN64','/DAMD64','/DNDEBUG','/D_UNICODE','/DUNICODE'
           )
           foreach ($p in $incList) { $rspLines += ('/I"' + $p + '"') }
-          $rspPath = Join-Path $env:DRV_DIR 'cl_common.rsp'
+          $rspPath = Join-Path $env:GITHUB_WORKSPACE 'cl_common.rsp'
           Set-Content -Path $rspPath -Value $rspLines -Encoding ASCII
           Write-Host "--- $rspPath ---"
           Get-Content $rspPath | ForEach-Object { Write-Host "  $_" }
 
           $linkLines = @('/nologo','/DRIVER','/SUBSYSTEM:NATIVE','/ENTRY:DriverEntry','/NODEFAULTLIB')
           $linkLines += ('/LIBPATH:"' + $libDir + '"')
-          $linkRsp = Join-Path $env:DRV_DIR 'link_common.rsp'
+          $linkRsp = Join-Path $env:GITHUB_WORKSPACE 'link_common.rsp'
           Set-Content -Path $linkRsp -Value $linkLines -Encoding ASCII
           Write-Host "--- $linkRsp ---"
           Get-Content $linkRsp | ForEach-Object { Write-Host "  $_" }
