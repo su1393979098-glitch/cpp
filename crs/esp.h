@@ -42,6 +42,7 @@ struct Options {
 struct Stats {
     bool  overlayReady = false;
     bool  attached     = false;
+    bool  captureExcluded = false;   // 叠层窗口是否已从截屏里排除
     int   archPlayers  = 0;
     int   archItems    = 0;
     int   entsPlayers  = 0;
@@ -56,6 +57,10 @@ struct Stats {
 void Start();                 // 起线程 + 建叠层窗口（幂等）
 void Stop();                  // 停线程 + 销毁窗口
 bool Running();
+
+// 一键隐身：叠层立刻消失，seconds 秒后自动恢复（反截图/临时遮挡用）
+void PanicHide(float seconds);
+bool PanicActive();
 
 void    Toggle();
 void    SetEnabled(bool on);

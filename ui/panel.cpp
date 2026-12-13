@@ -4,6 +4,7 @@
 #include "../crs/offsets.h"
 #include "../crs/esp.h"
 #include "../crs/itemdb.h"
+#include "../crs/weapon.h"
 #include "../mem/gdrv.h"
 #include "../mem/phys_mem.h"
 #include "../ui_theme.h"
@@ -360,6 +361,39 @@ void DrawPanel(crs::Instakill& ik) {
         Row("帧率", buf, Theme::TextDim);
 
         Row("说明", s.note[0] ? s.note : "（未运行）", Theme::TextDim);
+    }
+
+    // ---------------- 武器（无后坐力 / 无扩散） ----------------
+    SectionTitle("武器（无后坐力 / 无扩散）");
+    {
+        weapon::Options wo = weapon::GetOptions();
+        bool wch = false;
+        if (ImGui::Checkbox("无后坐力  (F6)", &wo.noRecoil)) wch = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("无扩散", &wo.noSpread)) wch = true;
+        if (wch) weapon::SetOptions(wo);
+
+        const weapon::Stats ws = weapon::GetStats();
+        char wb[160];
+        Row("状态", ws.active ? "补写中（每 400ms 一次）" : "关闭",
+            ws.active ? Theme::Success : Theme::TextDim);
+        std::snprintf(wb, sizeof(wb), "枪械 arch %d ｜ 上轮写入 %d ｜ 已记原值 %d",
+                      ws.archs, ws.written, ws.recalled);
+        Row("统计", wb, Theme::TextDim);
+    }
+
+    // ---------------- 反截图 ----------------
+    SectionTitle("反截图");
+    {
+        const esp::Stats es = esp::GetStats();
+        Row("叠层排除捕获", es.captureExcluded ? "已启用（WDA_EXCLUDEFROMCAPTURE）" : "未生效",
+            es.captureExcluded ? Theme::Success : Theme::Warning);
+        Row("控制台窗口", "已请求排除（Win10 2004+ 生效）", Theme::TextDim);
+        if (ImGui::Button("立即隐身 5 秒  (F10)", ImVec2(210, 28))) esp::PanicHide(5.0f);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
+        ImGui::TextUnformatted(esp::PanicActive() ? "隐身中…" : "（临时隐藏叠层）");
+        ImGui::PopStyleColor();
     }
 
     // ---------------- 日志 ----------------

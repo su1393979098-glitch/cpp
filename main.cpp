@@ -21,6 +21,7 @@
 #include "crs/instakill.h"
 #include "crs/offsets.h"
 #include "crs/esp.h"
+#include "crs/weapon.h"
 #include "mem/gdrv.h"
 #include "mem/phys_mem.h"
 #include "ui/panel.h"
@@ -106,6 +107,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             else if (wParam == 2) g_ik->ForceScan();
             else if (wParam == 3) g_ik->DumpReport();
             else if (wParam == 4) esp::Toggle();          // F8：ESP 总开关
+            else if (wParam == 5) weapon::ToggleNoRecoil();   // F6：无后坐力/无扩散
+            else if (wParam == 6) esp::PanicHide(5.0f);       // F10：一键隐身 5 秒
         }
         return 0;
 
@@ -192,6 +195,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
 
+    // 反截图：把控制台窗口也从捕获里排除，别人截图看不到这个面板
+    // （Win10 2004+ 的 WDA_EXCLUDEFROMCAPTURE；失败就算了，不影响功能）
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+    SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+
     // ---------------- ImGui ----------------
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -243,7 +253,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     std::atomic<bool> quit{ false };
     std::thread worker([&ik, &quit]() {
-        while (!quit.load()) ik.Loop();
+        while (!quit.load()) {
+            ik.Loop();
+            weapon::Tick();     // 无后坐力 / 无扩散补写（内部限流 400ms）
+        }
     });
 
     // MOD_NOREPEAT：按住不放不会连发，否则 F7 会在开/关之间抖，值容易被留在半路
@@ -251,6 +264,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     RegisterHotKey(hwnd, 2, MOD_NOREPEAT, VK_F5);
     RegisterHotKey(hwnd, 3, MOD_NOREPEAT, VK_F9);
     RegisterHotKey(hwnd, 4, MOD_NOREPEAT, VK_F8);      // ESP 总开关
+    RegisterHotKey(hwnd, 5, MOD_NOREPEAT, VK_F6);      // 无后坐力 + 无扩散
+    RegisterHotKey(hwnd, 6, MOD_NOREPEAT, VK_F10);     // 一键隐身 5 秒（反截图）
 
     // ESP：独立叠层窗口 + 自己的线程（读内存仍走 phys::）
     esp::Start();
@@ -301,6 +316,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     ik.Stop();          // 关引擎 + 写回原值
     ik.RestoreAll();    // 兜底：Stop 早退时也把残留记录清干净
+    weapon::Restore();  // 无后坐力：把改过的后坐力/扩散写回原值
     ik.Log("退出，已恢复原值");
 
     gdrv::Shutdown();   // 释放页映射缓存；若服务是我们装的会一并删掉
@@ -311,6 +327,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     UnregisterHotKey(hwnd, 2);
     UnregisterHotKey(hwnd, 3);
     UnregisterHotKey(hwnd, 4);
+    UnregisterHotKey(hwnd, 5);
+    UnregisterHotKey(hwnd, 6);
 
     g_ik = nullptr;
 

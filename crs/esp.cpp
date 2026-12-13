@@ -70,7 +70,13 @@ Options           g_opt;
 Stats             g_stats;
 std::atomic<bool> g_run{ false };
 std::atomic<bool> g_stop{ false };
+std::atomic<uint64_t> g_panicUntil{ 0 };
 std::thread       g_thread;
+
+// Win10 2004+ 才有；SDK 里叫 WDA_EXCLUDEFROMCAPTURE
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
 
 inline bool OptEnabled()     { return g_opt.enabled; }
 inline bool OptShowBoxes()   { return g_opt.showBoxes; }
@@ -343,6 +349,13 @@ bool OverlayCreate() {
     if (!g_ov.hwnd) return false;
 
     ShowWindow(g_ov.hwnd, SW_SHOWNOACTIVATE);
+
+    // 反截图：把自己这个叠层从捕获里排除（DWM / PrintWindow / 桌面复制都拿不到它）
+    g_stats.captureExcluded = (SetWindowDisplayAffinity(g_ov.hwnd, WDA_EXCLUDEFROMCAPTURE) != FALSE);
+    if (!g_stats.captureExcluded) {
+        // 老系统退路：WDA_MONITOR 会让它在捕获里变成黑块
+        SetWindowDisplayAffinity(g_ov.hwnd, 0x00000001);
+    }
 
     g_ov.penMate     = new Pen(Color(235, 90, 235, 120), 1.8f);
     g_ov.penEnemy    = new Pen(Color(235, 255, 80, 80), 1.8f);
@@ -808,12 +821,18 @@ void Loop() {
             DispatchMessageW(&msg);
         }
 
+        // 一键隐身（F10）：期间完全不画、窗口隐藏
+        if (GetTickCount64() < g_panicUntil.load()) {
+            OverlayHide();
+            Sleep(30);
+            continue;
+        }
+
         if (!g_opt.enabled && !g_opt.preview) {
             OverlayHide();
             Sleep(120);
             continue;
         }
-
         if (g_opt.preview) {
             const int sw = GetSystemMetrics(SM_CXSCREEN);
             const int sh = GetSystemMetrics(SM_CYSCREEN);
@@ -956,5 +975,12 @@ void SetOptions(const Options& o) {
 const Options& GetOptions() { return g_opt; }
 
 Stats GetStats() { return g_stats; }
+
+void PanicHide(float seconds) {
+    if (seconds < 0.1f) seconds = 0.1f;
+    g_panicUntil.store(GetTickCount64() + (uint64_t)(seconds * 1000.0f));
+}
+
+bool PanicActive() { return GetTickCount64() < g_panicUntil.load(); }
 
 } // namespace esp
