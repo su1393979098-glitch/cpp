@@ -2,40 +2,46 @@
 #include "imgui/imgui.h"
 
 namespace Theme {
-constexpr ImU32 PrimaryBg   = IM_COL32( 13,  14,  16, 255);
-constexpr ImU32 SecondaryBg = IM_COL32( 18,  19,  22, 255);
-constexpr ImU32 Surface     = IM_COL32( 24,  25,  29, 255);
-constexpr ImU32 SurfaceHi   = IM_COL32( 34,  36,  41, 255);
-constexpr ImU32 Border      = IM_COL32( 46,  48,  55, 255);
-constexpr ImU32 BorderSoft  = IM_COL32( 46,  48,  55, 170);
-constexpr ImU32 Separator   = IM_COL32( 36,  38,  44, 255);
-constexpr ImU32 Text        = IM_COL32(236, 233, 226, 255);
-constexpr ImU32 TextDim     = IM_COL32(164, 160, 151, 255);
-constexpr ImU32 TextFaint   = IM_COL32(130, 126, 118, 255);
-constexpr ImU32 OnAccent    = IM_COL32( 14,  14,  16, 255);
-constexpr ImU32 Success     = IM_COL32(132, 180, 106, 255);
-constexpr ImU32 Warning     = IM_COL32(232, 163,  61, 255);
-constexpr ImU32 Danger      = IM_COL32(222,  92,  86, 255);
+// 新视觉（对应 design/ui-a.png）：深蓝黑底 + 蓝紫强调色
+constexpr ImU32 PrimaryBg   = IM_COL32( 11,  13,  18, 255);
+constexpr ImU32 SecondaryBg = IM_COL32( 14,  17,  24, 255);
+constexpr ImU32 CardBg      = IM_COL32( 21,  25,  34, 255);
+constexpr ImU32 CardTop     = IM_COL32(255, 255, 255, 10);
+constexpr ImU32 Surface     = IM_COL32( 29,  35,  48, 255);
+constexpr ImU32 SurfaceHi   = IM_COL32( 38,  45,  61, 255);
+constexpr ImU32 Border      = IM_COL32(255, 255, 255, 18);
+constexpr ImU32 BorderSoft  = IM_COL32(255, 255, 255, 10);
+constexpr ImU32 Separator   = IM_COL32(255, 255, 255, 12);
+constexpr ImU32 Text        = IM_COL32(234, 238, 247, 255);
+constexpr ImU32 TextDim     = IM_COL32(139, 147, 167, 255);
+constexpr ImU32 TextFaint   = IM_COL32( 92,  99, 118, 255);
+constexpr ImU32 OnAccent    = IM_COL32( 12,  14,  20, 255);
+constexpr ImU32 Success     = IM_COL32( 53, 208, 127, 255);
+constexpr ImU32 Warning     = IM_COL32(255, 176,  32, 255);
+constexpr ImU32 Danger      = IM_COL32(255,  95,  95, 255);
+constexpr ImU32 TrackBg     = IM_COL32( 35,  41,  54, 255);
+constexpr ImU32 SwitchOff   = IM_COL32( 38,  44,  58, 255);
+constexpr ImU32 AccentText  = IM_COL32(188, 208, 255, 255);
 
 inline bool  GlassOn        = false;
 inline bool  GlassAvailable = false;
 inline bool  GlassWanted    = true;
 inline float Solidity       = 0.0f;
 
-inline ImU32 Accent      = IM_COL32(232, 163,  61, 255);
-inline ImU32 AccentHover = IM_COL32(244, 186,  96, 255);
-inline ImU32 AccentDeep  = IM_COL32(176, 118,  36, 255);
+inline ImU32 Accent      = IM_COL32(107, 140, 255, 255);
+inline ImU32 AccentHover = IM_COL32(142, 168, 255, 255);
+inline ImU32 AccentDeep  = IM_COL32(139,  92, 246, 255);
 
-inline float RadiusWindow = 10.0f;
-inline float RadiusCard   = 6.0f;
-inline float RadiusFrame  = 4.0f;
+inline float RadiusWindow = 14.0f;
+inline float RadiusCard   = 18.0f;
+inline float RadiusFrame  = 10.0f;
 
 struct AccentPreset { const char* name; ImU32 base, hover, deep; };
 inline const AccentPreset kAccents[] = {
+    { "Aurora",  IM_COL32(107, 140, 255, 255), IM_COL32(142, 168, 255, 255), IM_COL32(139,  92, 246, 255) },
+    { "Violet",  IM_COL32(154, 107, 255, 255), IM_COL32(178, 140, 255, 255), IM_COL32(107,  92, 246, 255) },
+    { "Mint",    IM_COL32( 62, 205, 168, 255), IM_COL32( 96, 224, 192, 255), IM_COL32( 36, 160, 130, 255) },
     { "Amber",   IM_COL32(232, 163,  61, 255), IM_COL32(244, 186,  96, 255), IM_COL32(176, 118,  36, 255) },
-    { "Olive",   IM_COL32(158, 184,  96, 255), IM_COL32(180, 204, 118, 255), IM_COL32(112, 136,  62, 255) },
-    { "Steel",   IM_COL32(112, 164, 218, 255), IM_COL32(142, 186, 232, 255), IM_COL32( 76, 122, 172, 255) },
-    { "Crimson", IM_COL32(224,  92,  92, 255), IM_COL32(238, 122, 122, 255), IM_COL32(170,  62,  62, 255) },
 };
 constexpr int kAccentCount = 4;
 }

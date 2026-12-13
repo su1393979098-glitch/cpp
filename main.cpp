@@ -26,6 +26,7 @@
 #include "mem/gdrv.h"
 #include "mem/phys_mem.h"
 #include "ui/panel.h"
+#include "ui/fonts.h"
 #include "ui_theme.h"
 
 #include <atomic>
@@ -135,6 +136,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 }
 
 // ---------------------------------------------------------------- 字体
+namespace ui {
+ImFont* fSmall = nullptr;
+ImFont* fBody  = nullptr;
+ImFont* fTitle = nullptr;
+}
+
 static void LoadFonts(float dpi) {
     ImGuiIO& io = ImGui::GetIO();
     ImFontConfig cfg;
@@ -142,23 +149,33 @@ static void LoadFonts(float dpi) {
     cfg.OversampleV = 2;
     cfg.PixelSnapH = true;
 
-    const float size = 17.0f * (dpi > 0.5f ? dpi : 1.0f);
+    const float k = (dpi > 0.5f ? dpi : 1.0f);
+    // MiSans 优先（现代、字距舒服），没有就退微软雅黑/黑体/宋体
     const char* candidates[] = {
-        "C:\\Windows\\Fonts\\msyh.ttc",     // 微软雅黑
+        "C:\\Windows\\Fonts\\MiSans-Regular.otf",
+        "C:\\Windows\\Fonts\\msyh.ttc",
         "C:\\Windows\\Fonts\\msyh.ttf",
-        "C:\\Windows\\Fonts\\simhei.ttf",   // 黑体
-        "C:\\Windows\\Fonts\\simsun.ttc",   // 宋体
+        "C:\\Windows\\Fonts\\simhei.ttf",
+        "C:\\Windows\\Fonts\\simsun.ttc",
     };
 
-    ImFont* font = nullptr;
-    for (int i = 0; i < 4 && !font; ++i) {
+    const ImWchar* ranges = io.Fonts->GetGlyphRangesChineseSimplifiedCommon();
+    const float sizes[3] = { 13.0f * k, 15.0f * k, 20.0f * k };   // 小 / 正文 / 标题
+
+    for (int i = 0; i < 5; ++i) {
         if (GetFileAttributesA(candidates[i]) == INVALID_FILE_ATTRIBUTES) continue;
-        font = io.Fonts->AddFontFromFileTTF(candidates[i], size, &cfg,
-                                            io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        ui::fSmall = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[0], &cfg, ranges);
+        ui::fBody  = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[1], &cfg, ranges);
+        ui::fTitle = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[2], &cfg, ranges);
+        break;
     }
-    if (!font) {
+    if (!ui::fBody) {
         io.Fonts->AddFontDefault();   // 兜底：中文会缺字，但程序能跑
+        ui::fBody = io.Fonts->Fonts.empty() ? nullptr : io.Fonts->Fonts[0];
     }
+    if (!ui::fSmall) ui::fSmall = ui::fBody;
+    if (!ui::fTitle) ui::fTitle = ui::fBody;
+    io.FontDefault = ui::fBody;
 }
 
 // ---------------------------------------------------------------- 入口
@@ -176,9 +193,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     RegisterClassExW(&wc);
 
     HWND hwnd = CreateWindowW(wc.lpszClassName,
-                              L"CRSED · 子弹秒杀控制台（PhysMem 内核通道）",
+                              L"CRSED 助手",
                               WS_OVERLAPPEDWINDOW,
-                              80, 60, 700, 840,
+                              120, 80, 1180, 780,
                               nullptr, nullptr, wc.hInstance, nullptr);
     if (!hwnd) {
         UnregisterClassW(wc.lpszClassName, wc.hInstance);

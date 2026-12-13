@@ -1,9 +1,20 @@
+// ============================================================================
+// panel.cpp —— 新界面（对应 design/ui-a.png）
+//
+// 布局：左侧导航（92px） + 顶部标题栏（72px） + 内容区
+// 页面：主页 / 透视 / 功能 / 设置
+// 全部用 draw list 自绘（ui/ui_widgets.h），不依赖贴图和图标字体。
+// ============================================================================
+
 #include "panel.h"
 
-#include "../crs/instakill.h"
-#include "../crs/offsets.h"
+#include "ui_widgets.h"
+#include "fonts.h"
+
 #include "../crs/esp.h"
+#include "../crs/instakill.h"
 #include "../crs/itemdb.h"
+#include "../crs/offsets.h"
 #include "../crs/weapon.h"
 #include "../mem/crsed_drv.h"
 #include "../mem/gdrv.h"
@@ -12,43 +23,662 @@
 
 #include "imgui/imgui.h"
 
+#include <cstdarg>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace ui {
 namespace {
 
 using namespace Theme;
 
-void SectionTitle(const char* text) {
+// ---------------------------------------------------------------- 版式常量
+constexpr float kRailW = 92.0f;
+constexpr float kTopH  = 72.0f;
+constexpr float kPad   = 22.0f;
+constexpr float kGap   = 16.0f;
+
+enum Page { kHome = 0, kEsp = 1, kFunc = 2, kSettings = 3 };
+int g_page = kHome;
+
+// ---------------------------------------------------------------- 文字助手
+void T(ImFont* f, ImU32 c, const char* s) {
+    if (f) ImGui::PushFont(f);
+    ImGui::PushStyleColor(ImGuiCol_Text, V4(c));
+    ImGui::TextUnformatted(s);
+    ImGui::PopStyleColor();
+    if (f) ImGui::PopFont();
+}
+
+void Tf(ImFont* f, ImU32 c, const char* fmt, ...) {
+    char b[512];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(b, sizeof(b), _TRUNCATE, fmt, ap);
+    va_end(ap);
+    T(f, c, b);
+}
+
+void Gap(float h) { ImGui::Dummy(ImVec2(0, h)); }
+
+// 小标题（页面内的分组名）
+void GroupTitle(const char* text) {
+    T(fSmall, TextFaint, text);
     ImGui::Dummy(ImVec2(0, 4));
-    ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextDim));
-    ImGui::TextUnformatted(text);
-    ImGui::PopStyleColor();
-    ImGui::PushStyleColor(ImGuiCol_Separator, V4(Theme::Separator));
-    ImGui::Separator();
-    ImGui::PopStyleColor();
 }
 
-void Row(const char* key, const std::string& value, ImU32 color) {
-    ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
-    ImGui::TextUnformatted(key);
-    ImGui::PopStyleColor();
-    ImGui::SameLine(112.0f);
-    ImGui::PushStyleColor(ImGuiCol_Text, V4(color));
-    ImGui::TextUnformatted(value.c_str());
-    ImGui::PopStyleColor();
+// ---------------------------------------------------------------- 背景
+void DrawBackdrop(ImVec2 size) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(0, 0), size, PrimaryBg);
+    // 右上冷蓝光 + 左下紫光（叠几层低透明度大圆近似径向渐变）
+    for (int i = 14; i >= 1; --i) {
+        dl->AddCircleFilled(ImVec2(size.x * 0.80f, -70.0f), 70.0f + i * 34.0f,
+                            A(Accent, 0.0095f), 64);
+    }
+    for (int i = 11; i >= 1; --i) {
+        dl->AddCircleFilled(ImVec2(size.x * 0.04f, size.y * 1.06f), 60.0f + i * 32.0f,
+                            A(AccentDeep, 0.012f), 64);
+    }
 }
 
-std::string Hex(uint64_t v) {
-    char b[32];
-    std::snprintf(b, sizeof(b), "0x%llX", (unsigned long long)v);
-    return std::string(b);
+// ---------------------------------------------------------------- 左导航
+void DrawRail(ImVec2 origin, float height) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(origin, ImVec2(origin.x + kRailW, origin.y + height), A(SecondaryBg, 0.92f));
+    dl->AddLine(ImVec2(origin.x + kRailW, origin.y), ImVec2(origin.x + kRailW, origin.y + height),
+                Border, 1.0f);
+
+    // logo
+    const ImVec2 lp(origin.x + (kRailW - 46.0f) * 0.5f, origin.y + 18.0f);
+    dl->AddRectFilled(ImVec2(lp.x - 3, lp.y + 4), ImVec2(lp.x + 49, lp.y + 54), A(Accent, 0.18f), 16.0f);
+    dl->AddRectFilled(lp, ImVec2(lp.x + 46, lp.y + 46), Accent, 15.0f);
+    dl->AddRectFilledMultiColor(lp, ImVec2(lp.x + 46, lp.y + 23),
+                                A(AccentHover, 0.85f), A(AccentHover, 0.85f),
+                                A(Accent, 0.0f), A(Accent, 0.0f));
+    TextAtCenter(fTitle, ImVec2(lp.x + 23, lp.y + 23), IM_COL32(255, 255, 255, 255), "CR");
+
+    const char* labels[4] = { "主页", "透视", "功能", "设置" };
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + (kRailW - 66.0f) * 0.5f, origin.y + 84.0f));
+    ImGui::BeginGroup();
+    for (int i = 0; i < 4; ++i) {
+        ImGui::PushID(i);
+        if (NavItem("##nav", labels[i], i, g_page == i, 66.0f)) g_page = i;
+        ImGui::PopID();
+        ImGui::Dummy(ImVec2(0, 4));
+    }
+    ImGui::EndGroup();
+
+    // 底部版本
+    TextAtCenter(fSmall, ImVec2(origin.x + kRailW * 0.5f, origin.y + height - 34.0f),
+                 TextFaint, "v1.0");
+    TextAtCenter(fSmall, ImVec2(origin.x + kRailW * 0.5f, origin.y + height - 18.0f),
+                 TextFaint, "已授权");
+}
+
+// ---------------------------------------------------------------- 顶部栏
+void DrawTopBar(ImVec2 origin, float width) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddLine(ImVec2(origin.x, origin.y + kTopH), ImVec2(origin.x + width, origin.y + kTopH),
+                Border, 1.0f);
+
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + kPad + 4.0f, origin.y + 16.0f));
+    ImGui::BeginGroup();
+    T(fTitle, Text, "CRSED 助手");
+    T(fSmall, TextFaint, "一键开启 · 无需配置");
+    ImGui::EndGroup();
+
+    // 右侧状态胶囊
+    const bool drvOk = crsd::QueryStatus().deviceOpen;
+    const bool gameOk = phys::Attached();
+    ImFont* f = fSmall;
+    const ImVec2 p1 = PillSize("驱动", drvOk ? "正常" : "未就绪", f);
+    const ImVec2 p2 = PillSize("游戏", gameOk ? "已连接" : "未连接", f);
+    const float x2 = origin.x + width - kPad - p2.x;
+    const float x1 = x2 - 12.0f - p1.x;
+    const float py = origin.y + (kTopH - 34.0f) * 0.5f;
+    Pill(ImVec2(x1, py), drvOk ? Success : Warning, "驱动", drvOk ? "正常" : "未就绪", f);
+    Pill(ImVec2(x2, py), gameOk ? Success : TextFaint, "游戏", gameOk ? "已连接" : "未连接", f);
+}
+
+// ---------------------------------------------------------------- 卡片头
+void CardHeader(ImVec2 p, int icon, const char* name, const char* sub, bool lit) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    // 图标底座
+    const ImVec2 ip(p.x, p.y);
+    dl->AddRectFilled(ip, ImVec2(ip.x + 38, ip.y + 38), lit ? A(Accent, 0.18f) : Surface, 12.0f);
+    dl->AddRect(ip, ImVec2(ip.x + 38, ip.y + 38), lit ? A(Accent, 0.40f) : Border, 12.0f, 0, 1.0f);
+    const ImU32 ic = lit ? AccentText : TextDim;
+    const ImVec2 c(ip.x + 19, ip.y + 19);
+    if (icon == 0)      IconEye(dl, c, 18.0f, ic);
+    else if (icon == 1) IconScope(dl, c, 18.0f, ic);
+    else                IconBars(dl, c, 18.0f, ic);
+
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(ip.x + 50, ip.y + 1), Text, name);
+    if (fBody) ImGui::PopFont();
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(ip.x + 50, ip.y + 22), TextFaint, sub);
+    if (fSmall) ImGui::PopFont();
+}
+
+// 一张功能卡
+bool FeatureCard(const char* id, ImVec2 p0, ImVec2 p1, int icon,
+                 const char* name, const char* sub, const char* desc1, const char* desc2,
+                 bool on, const char* hint) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    Card(p0, p1, on);
+
+    // 上半部分也能点（客户更大点击区）
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y));
+    ImGui::PushID(id);
+    ImGui::InvisibleButton("##card", ImVec2(p1.x - p0.x, p1.y - p0.y - 44.0f));
+    bool changed = ImGui::IsItemClicked();
+    ImGui::PopID();
+
+    CardHeader(ImVec2(p0.x + 18, p0.y + 16), icon, name, sub, on);
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(p0.x + 18, p0.y + 68), TextDim, desc1);
+    TextAt(ImVec2(p0.x + 18, p0.y + 88), TextDim, desc2);
+    if (fSmall) ImGui::PopFont();
+
+    // 底部：状态文字 + 大开关
+    const float by = p1.y - 42.0f;
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(p0.x + 18, by + 8), on ? Success : TextFaint, on ? "已开启" : "已关闭");
+    if (fSmall) ImGui::PopFont();
+
+    if (hint && *hint) {
+        if (fSmall) ImGui::PushFont(fSmall);
+        const ImVec2 hs = ImGui::CalcTextSize(hint);
+        TextAt(ImVec2(p1.x - 76.0f - hs.x, by + 8), TextFaint, hint);
+        if (fSmall) ImGui::PopFont();
+    }
+
+    ImGui::SetCursorScreenPos(ImVec2(p1.x - 72.0f, by + 2.0f));
+    ImGui::PushID(id);
+    bool v = on;
+    if (ToggleSwitch("##sw", &v, 54.0f, 30.0f)) changed = true;
+    ImGui::PopID();
+    return changed;
+}
+
+// ---------------------------------------------------------------- 主页
+void PageHome(crs::Instakill& ik) {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float cardW = (avail.x - kGap * 2.0f) / 3.0f;
+    const float cardH = 158.0f;
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+
+    esp::Options eo = esp::GetOptions();
+    weapon::Options wo = weapon::GetOptions();
+    const esp::Stats es = esp::GetStats();
+    bool espChanged = false, weaponChanged = false;
+
+    // 三张功能卡
+    char hint[64];
+    std::snprintf(hint, sizeof(hint), "%d 人 · %d 件", es.drawnPlayers, es.drawnItems);
+    if (FeatureCard("esp", start, ImVec2(start.x + cardW, start.y + cardH), 0,
+                    "透视 ESP", "人物 · 物品",
+                    "看到敌人与物资的位置", "队友绿色 · 敌人红色",
+                    eo.enabled, hint)) {
+        eo.enabled = !eo.enabled;
+        espChanged = true;
+    }
+
+    const ImVec2 p2(start.x + cardW + kGap, start.y);
+    if (FeatureCard("kill", p2, ImVec2(p2.x + cardW, p2.y + cardH), 1,
+                    "一击必杀", "伤害倍率",
+                    "打中一枪即倒地", "倍率 ×1000",
+                    ik.Running(), "")) {
+        ik.Toggle();
+    }
+
+    const ImVec2 p3(start.x + (cardW + kGap) * 2.0f, start.y);
+    if (FeatureCard("recoil", p3, ImVec2(p3.x + cardW, p3.y + cardH), 2,
+                    "无后坐力", "后坐力 · 扩散",
+                    "连射枪口不跳", "子弹不散",
+                    wo.noRecoil && wo.noSpread, "")) {
+        const bool on = !(wo.noRecoil || wo.noSpread);
+        wo.noRecoil = on;
+        wo.noSpread = on;
+        weaponChanged = true;
+    }
+
+    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + cardH + kGap));
+
+    // 下半区两栏
+    const float lowerH = ImGui::GetContentRegionAvail().y;
+    const float leftW = (avail.x - kGap) * 0.52f;
+    const ImVec2 lp = ImGui::GetCursorScreenPos();
+    const ImVec2 lp1(lp.x + leftW, lp.y + (lowerH > 240.0f ? lowerH : 240.0f));
+
+    Card(lp, lp1, false);
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(lp.x + 20, lp.y + 16), Text, "游戏连接");
+    if (fBody) ImGui::PopFont();
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(lp.x + 20 + 76, lp.y + 18), TextFaint, "自动检测");
+    if (fSmall) ImGui::PopFont();
+
+    {
+        const float rowW = leftW - 40.0f;
+        ImVec2 rp(lp.x + 20, lp.y + 54);
+        char backendFriendly[64] = "未连接";
+        if (phys::CurrentBackend() == phys::Backend::Crsd)          std::snprintf(backendFriendly, sizeof(backendFriendly), "自建驱动 · 推荐");
+        else if (phys::CurrentBackend() == phys::Backend::Gdrv)     std::snprintf(backendFriendly, sizeof(backendFriendly), "备用通道");
+        else if (phys::CurrentBackend() == phys::Backend::UserMode) std::snprintf(backendFriendly, sizeof(backendFriendly), "用户态");
+
+        const bool stampOk = phys::Attached() && phys::ClientStamp() == crs::kStamp;
+        char stampBuf[64];
+        if (phys::Attached())
+            std::snprintf(stampBuf, sizeof(stampBuf), "0x%08X %s", phys::ClientStamp(), stampOk ? "匹配 ✓" : "不匹配");
+        else
+            std::snprintf(stampBuf, sizeof(stampBuf), "—");
+
+        char pidBuf[64];
+        if (phys::Attached()) std::snprintf(pidBuf, sizeof(pidBuf), "%s", crs::kExe);
+        else                  std::snprintf(pidBuf, sizeof(pidBuf), "未连接");
+
+        char tgtBuf[64];
+        std::snprintf(tgtBuf, sizeof(tgtBuf), "%d 人 · %d 件", es.drawnPlayers, es.drawnItems);
+
+        KeyValue(rp, rowW, "游戏", "CRSED: Cuisine Royale", Text);
+        rp.y += 34.0f;
+        KeyValue(rp, rowW, "进程", pidBuf, Text);
+        rp.y += 34.0f;
+        KeyValue(rp, rowW, "连接方式", backendFriendly, phys::Attached() ? Success : TextDim);
+        rp.y += 34.0f;
+        KeyValue(rp, rowW, "客户端版本", stampBuf, stampOk ? Success : Warning);
+        rp.y += 34.0f;
+        KeyValue(rp, rowW, "当前目标", tgtBuf, Text, false);
+    }
+
+    // 右栏：快速设置
+    const ImVec2 rp0(lp.x + leftW + kGap, lp.y);
+    const ImVec2 rp1(lp1.x + kGap, lp1.y);
+    Card(rp0, rp1, false);
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(rp0.x + 20, rp0.y + 16), Text, "快速设置");
+    if (fBody) ImGui::PopFont();
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(rp0.x + 20 + 76, rp0.y + 18), TextFaint, "即时生效");
+    if (fSmall) ImGui::PopFont();
+
+    ImGui::SetCursorScreenPos(ImVec2(rp0.x + 20, rp0.y + 52));
+    ImGui::BeginGroup();
+    if (SliderRow("人物显示距离", &eo.maxPlayerDist, 20.0f, 1000.0f, "%.0f 米")) espChanged = true;
+    Gap(6);
+    if (SliderRow("物品显示距离", &eo.maxItemDist, 20.0f, 500.0f, "%.0f 米")) espChanged = true;
+    Gap(10);
+    GroupTitle("显示物品");
+
+    struct CatDef { const char* label; uint32_t bit; };
+    static const CatDef kCats[7] = {
+        { "枪械", itemdb::kWeapon },  { "弹药", itemdb::kAmmo }, { "箱子", itemdb::kContainer },
+        { "药品", itemdb::kMedical }, { "辅助", itemdb::kUtility }, { "buff", itemdb::kBuff },
+        { "其他", itemdb::kOther },
+    };
+    for (int i = 0; i < 7; ++i) {
+        bool on = (eo.itemCats & kCats[i].bit) != 0;
+        ImGui::PushID(i);
+        if (Chip(kCats[i].label, &on)) {
+            if (on) eo.itemCats |= kCats[i].bit;
+            else    eo.itemCats &= ~kCats[i].bit;
+            espChanged = true;
+        }
+        ImGui::PopID();
+        if (i != 6) ImGui::SameLine(0.0f, 7.0f);
+    }
+    ImGui::EndGroup();
+
+    // 日志条（贴在右栏底部）
+    const float logH = 76.0f;
+    const ImVec2 lg0(rp0.x + 20, rp1.y - logH - 18.0f);
+    const ImVec2 lg1(rp1.x - 20, rp1.y - 18.0f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(lg0, lg1, IM_COL32(0, 0, 0, 70), 12.0f);
+    dl->AddRect(lg0, lg1, Border, 12.0f, 0, 1.0f);
+
+    const auto lines = ik.LogTail(3);
+    if (fSmall) ImGui::PushFont(fSmall);
+    float ly = lg0.y + 10.0f;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        TextAt(ImVec2(lg0.x + 12, ly), TextFaint, lines[i].c_str());
+        ly += 20.0f;
+    }
+    if (fSmall) ImGui::PopFont();
+
+    if (espChanged) esp::SetOptions(eo);
+    if (weaponChanged) weapon::SetOptions(wo);
+}
+
+// ---------------------------------------------------------------- 透视页
+void PageEsp(crs::Instakill& ik) {
+    esp::Options o = esp::GetOptions();
+    bool changed = false;
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float colW = (avail.x - kGap) * 0.5f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float panelH = 300.0f;
+
+    auto panel = [&](ImVec2 p0, const char* title) {
+        const ImVec2 p1(p0.x + colW, p0.y + panelH);
+        Card(p0, p1, false);
+        if (fBody) ImGui::PushFont(fBody);
+        TextAt(ImVec2(p0.x + 20, p0.y + 16), Text, title);
+        if (fBody) ImGui::PopFont();
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + 20, p0.y + 48));
+        ImGui::BeginGroup();
+        ImGui::PushItemWidth(colW - 40.0f);
+    };
+    auto panelEnd = [&](ImVec2 p0) {
+        ImGui::EndGroup();
+        ImGui::PopItemWidth();
+        ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + panelH + kGap));
+    };
+
+    // 左栏：开关
+    panel(p, "人物 · 物品");
+    Gap(2);
+    if (ImGui::Checkbox("总开关  (F8)", &o.enabled)) changed = true;
+    if (ImGui::Checkbox("显示人物", &o.players)) changed = true;
+    if (ImGui::Checkbox("显示物品", &o.items)) changed = true;
+    Gap(6);
+    if (ImGui::Checkbox("画框", &o.showBoxes)) changed = true;
+    if (ImGui::Checkbox("血条", &o.showHealth)) changed = true;
+    if (ImGui::Checkbox("距离文字", &o.showDistance)) changed = true;
+    if (ImGui::Checkbox("跳过尸体", &o.skipDead)) changed = true;
+    if (ImGui::Checkbox("只画地面物品", &o.itemsOnGround)) changed = true;
+    if (ImGui::Checkbox("隐藏未知物品", &o.hideUnknown)) changed = true;
+    panelEnd(p);
+
+    // 右栏：距离/队伍/自检
+    const ImVec2 p2(p.x + colW + kGap, p.y);
+    panel(p2, "距离 · 队伍 · 自检");
+    if (SliderRow("标签最远距离", &o.labelMaxDist, 0.0f, 500.0f, "%.0f 米")) changed = true;
+    Gap(4);
+    GroupTitle("队伍");
+    {
+        bool all = (o.teamMode == 0), enemy = (o.teamMode == 1), mate = (o.teamMode == 2);
+        if (Chip("全部", &all)) { o.teamMode = 0; changed = true; }
+        ImGui::SameLine(0, 8);
+        if (Chip("只敌人", &enemy)) { o.teamMode = 1; changed = true; }
+        ImGui::SameLine(0, 8);
+        if (Chip("只队友", &mate)) { o.teamMode = 2; changed = true; }
+    }
+    Gap(6);
+    if (ImGui::Checkbox("文字底衬", &o.labelBg)) changed = true;
+    if (ImGui::Checkbox("叠层自检（不读内存）", &o.preview)) changed = true;
+    Gap(6);
+    if (Button("导出结构（esp-struct.txt）", ImVec2(colW - 40.0f, 30.0f), false)) {
+        const bool ok = esp::DumpStructure("esp-struct.txt");
+        ik.Log(ok ? "结构已导出：程序同目录 esp-struct.txt" : "结构导出失败（未附加？）");
+    }
+    panelEnd(p);
+
+    // 统计条
+    const esp::Stats s = esp::GetStats();
+    const ImVec2 sp = ImGui::GetCursorScreenPos();
+    const ImVec2 sp1(sp.x + avail.x, sp.y + 92.0f);
+    Card(sp, sp1, false);
+    char b1[160], b2[160];
+    std::snprintf(b1, sizeof(b1), "叠层 %s ｜ 人物 arch %d ｜ 物品 arch %d ｜ 列总数 %u%s",
+                  s.overlayReady ? "就绪" : "未启动", s.archPlayers, s.archItems, s.maxAdo,
+                  s.truncated ? "（超读窗）" : "");
+    std::snprintf(b2, sizeof(b2), "已画 %d 人 / %d 件 ｜ 自己队伍 %d ｜ 建缓存 %d ms ｜ 单帧 %.1f ms ｜ 帧率 %.0f",
+                  s.drawnPlayers, s.drawnItems, s.selfTeam, s.buildMs, s.frameMs, s.fps);
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(sp.x + 20, sp.y + 18), TextDim, b1);
+    TextAt(ImVec2(sp.x + 20, sp.y + 44), TextDim, b2);
+    if (fSmall) ImGui::PopFont();
+
+    if (changed) esp::SetOptions(o);
+    ImGui::Dummy(ImVec2(0, 8));
+}
+
+// ---------------------------------------------------------------- 功能页
+void PageFunc(crs::Instakill& ik) {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float colW = (avail.x - kGap) * 0.5f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float panelH = 330.0f;
+
+    // ---- 左：一击必杀 ----
+    const ImVec2 l1(p.x + colW, p.y + panelH);
+    Card(p, l1, ik.Running());
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(p.x + 20, p.y + 16), Text, "一击必杀");
+    if (fBody) ImGui::PopFont();
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(p.x + 20, p.y + 42), TextFaint, "把敌方实体的伤害倍率写成 1000");
+    if (fSmall) ImGui::PopFont();
+
+    ImGui::SetCursorScreenPos(ImVec2(p.x + 20, p.y + 70));
+    ImGui::BeginGroup();
+    ImGui::PushItemWidth(colW - 40.0f);
+    {
+        bool on = ik.Running();
+        ImVec2 swp = ImGui::GetCursorScreenPos();
+        ImGui::TextUnformatted(on ? "已开启" : "已关闭");
+        ImGui::SetCursorScreenPos(ImVec2(p.x + colW - 90.0f, swp.y - 6.0f));
+        if (ToggleSwitch("##kill", &on, 54.0f, 30.0f)) ik.Toggle();
+        ImGui::SetCursorScreenPos(ImVec2(p.x + 20, swp.y + 34.0f));
+    }
+    Gap(2);
+    static float multBuf = 1000.0f;
+    if (SliderRow("伤害倍率", &multBuf, 10.0f, 10000.0f, "×%.0f")) ik.SetMult(multBuf);
+    Gap(2);
+    bool bn = ik.breakNewbie.load();
+    if (ImGui::Checkbox("破新手保护", &bn)) ik.breakNewbie.store(bn);
+    bool it = ik.ignoreTeam.load();
+    if (ImGui::Checkbox("忽略队伍", &it)) ik.ignoreTeam.store(it);
+    bool sd = ik.skipDead.load();
+    if (ImGui::Checkbox("跳过已死亡", &sd)) ik.skipDead.store(sd);
+    Gap(6);
+    if (Button("立即重扫  (F5)", ImVec2(130, 28), false)) ik.ForceScan();
+    ImGui::SameLine(0, 8);
+    if (Button("打印报告  (F9)", ImVec2(130, 28), false)) ik.DumpReport();
+    ImGui::EndGroup();
+    ImGui::PopItemWidth();
+
+    // ---- 右：无后坐力 ----
+    weapon::Options wo = weapon::GetOptions();
+    bool wch = false;
+    const ImVec2 r0(p.x + colW + kGap, p.y);
+    const ImVec2 r1(r0.x + colW, r0.y + panelH);
+    Card(r0, r1, wo.noRecoil || wo.noSpread);
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(r0.x + 20, r0.y + 16), Text, "无后坐力");
+    if (fBody) ImGui::PopFont();
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(r0.x + 20, r0.y + 42), TextFaint, "每 400ms 补写枪械的后坐力 / 扩散字段");
+    if (fSmall) ImGui::PopFont();
+
+    ImGui::SetCursorScreenPos(ImVec2(r0.x + 20, r0.y + 70));
+    ImGui::BeginGroup();
+    ImGui::PushItemWidth(colW - 40.0f);
+    if (ImGui::Checkbox("无后坐力  (F6)", &wo.noRecoil)) wch = true;
+    if (ImGui::Checkbox("无扩散", &wo.noSpread)) wch = true;
+    Gap(6);
+    {
+        const weapon::Stats ws = weapon::GetStats();
+        char b[200];
+        std::snprintf(b, sizeof(b), "状态：%s", ws.active ? "补写中" : "关闭");
+        if (fSmall) ImGui::PushFont(fSmall);
+        TextAt(ImGui::GetCursorScreenPos(), ws.active ? Success : TextFaint, b);
+        ImGui::Dummy(ImVec2(0, 20));
+        std::snprintf(b, sizeof(b), "arch %d ｜ 列 %d ｜ 轮 %d", ws.archs, ws.cols, ws.ticks);
+        TextAt(ImGui::GetCursorScreenPos(), TextDim, b);
+        ImGui::Dummy(ImVec2(0, 20));
+        std::snprintf(b, sizeof(b), "写入 %d ｜ 被回写 %d ｜ 原值 %d", ws.written, ws.reverted, ws.recalled);
+        TextAt(ImGui::GetCursorScreenPos(), TextDim, b);
+        ImGui::Dummy(ImVec2(0, 20));
+        if (fSmall) ImGui::PopFont();
+    }
+    ImGui::EndGroup();
+    ImGui::PopItemWidth();
+
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + panelH + kGap));
+
+    // 目标表
+    const crs::Snapshot snap = ik.Get();
+    const ImVec2 tp = ImGui::GetCursorScreenPos();
+    const ImVec2 tp1(tp.x + avail.x, tp.y + (avail.y - panelH - kGap));
+    Card(tp, tp1, false);
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(tp.x + 20, tp.y + 16), Text, "当前目标");
+    if (fBody) ImGui::PopFont();
+    char hdr[128];
+    std::snprintf(hdr, sizeof(hdr), "共 %d 个 · 扫描 archetype %d · 耗时 %d ms",
+                  (int)snap.targets.size(), snap.archetypes, snap.msElapsed);
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(tp.x + 20 + 88, tp.y + 18), TextFaint, hdr);
+    float ry = tp.y + 50.0f;
+    const int kMax = 6;
+    for (int i = 0; i < (int)snap.targets.size() && i < kMax; ++i) {
+        const crs::Target& t = snap.targets[i];
+        char line[160];
+        std::snprintf(line, sizeof(line), "#%-3d arch %-4d row %-3d 队伍 %-2d 距离 %5.1f m",
+                      i + 1, t.arch, t.row, t.team, t.dist);
+        TextAt(ImVec2(tp.x + 20, ry), TextDim, line);
+        ry += 22.0f;
+    }
+    if (snap.targets.empty()) TextAt(ImVec2(tp.x + 20, ry), TextFaint, "（没有目标：进图后再看）");
+    if (fSmall) ImGui::PopFont();
+
+    if (wch) weapon::SetOptions(wo);
+    ImGui::Dummy(ImVec2(0, 8));
+}
+
+// ---------------------------------------------------------------- 设置页
+void PageSettings(crs::Instakill& ik) {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float leftW = (avail.x - kGap) * 0.56f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float panelH = 336.0f;
+
+    // ---- 驱动管理 ----
+    const crsd::Status cs = crsd::QueryStatus();
+    const ImVec2 l1(p.x + leftW, p.y + panelH);
+    Card(p, l1, false);
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(p.x + 20, p.y + 16), Text, "驱动管理");
+    if (fBody) ImGui::PopFont();
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(p.x + 20 + 76, p.y + 18), TextFaint, "crsed_rw.sys");
+    if (fSmall) ImGui::PopFont();
+
+    {
+        char sb[220];
+        float ry = p.y + 52.0f;
+        const float rowW = leftW - 40.0f;
+        ImVec2 rp(p.x + 20, ry);
+
+        KeyValue(rp, rowW, "权限", cs.isAdmin ? "管理员" : "非管理员（装驱动需管理员）",
+                 cs.isAdmin ? Text : Warning);
+        rp.y += 34;
+        std::snprintf(sb, sizeof(sb), "%s%s", cs.sysFound ? cs.sysName : "未找到（放 exe 同目录）", "");
+        KeyValue(rp, rowW, "驱动文件", sb, cs.sysFound ? Text : Warning);
+        rp.y += 34;
+        std::snprintf(sb, sizeof(sb), "%s ｜ %s ｜ %s",
+                      cs.serviceExists ? "已安装" : "未安装",
+                      cs.serviceRunning ? "运行中" : "未运行",
+                      cs.deviceOpen ? "设备已打开" : "设备打不开");
+        KeyValue(rp, rowW, "服务状态", sb, cs.deviceOpen ? Success : (cs.serviceExists ? Warning : TextDim));
+        rp.y += 34;
+        std::snprintf(sb, sizeof(sb), "安全启动 %s ｜ 内存完整性 %s ｜ 阻止列表 %s",
+                      cs.secureBootOn ? "开" : "关", cs.hvciOn ? "开" : "关",
+                      cs.blocklistOn ? "开" : "关");
+        KeyValue(rp, rowW, "前置条件", sb, (cs.secureBootOn || cs.hvciOn) ? Warning : TextDim);
+        rp.y += 34;
+        KeyValue(rp, rowW, "结论", cs.hint, cs.deviceOpen ? Success : TextDim, false);
+
+        ImGui::SetCursorScreenPos(ImVec2(p.x + 20, p.y + panelH - 46.0f));
+        if (Button("安装 / 启动", ImVec2(112, 30), true)) {
+            if (crsd::Install()) ik.Log("驱动：%s", crsd::LastError());
+            else                 ik.Log("驱动安装失败：%s", crsd::LastError());
+        }
+        ImGui::SameLine(0, 8);
+        if (Button("卸载", ImVec2(84, 30), false, true)) {
+            phys::Detach();
+            if (crsd::Uninstall()) ik.Log("驱动：%s", crsd::LastError());
+            else                   ik.Log("卸载失败：%s", crsd::LastError());
+        }
+        ImGui::SameLine(0, 8);
+        if (Button("重启", ImVec2(84, 30), false)) {
+            phys::Detach();
+            if (crsd::Restart()) ik.Log("驱动已重启");
+            else                 ik.Log("驱动重启失败：%s", crsd::LastError());
+        }
+        ImGui::SameLine(0, 8);
+        if (Button("清理残留", ImVec2(100, 30), false)) {
+            crsd::CleanupStale();
+            ik.Log("%s", crsd::LastError());
+        }
+    }
+
+    // ---- 右：反截图 + 日志 ----
+    const ImVec2 r0(p.x + leftW + kGap, p.y);
+    const ImVec2 r1(r0.x + (avail.x - leftW - kGap), p.y + panelH);
+    Card(r0, r1, false);
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(r0.x + 20, r0.y + 16), Text, "反截图");
+    if (fBody) ImGui::PopFont();
+
+    {
+        const esp::Stats es = esp::GetStats();
+        char sb[220];
+        const float rowW = (r1.x - r0.x) - 40.0f;
+        ImVec2 rp(r0.x + 20, r0.y + 52);
+        KeyValue(rp, rowW, "叠层排除捕获",
+                 es.captureExcluded ? "已启用（WDA_EXCLUDEFROMCAPTURE）" : "未生效",
+                 es.captureExcluded ? Success : Warning);
+        rp.y += 34;
+        KeyValue(rp, rowW, "控制台窗口", "已请求排除", TextDim);
+        rp.y += 34;
+        KeyValue(rp, rowW, "gdrv 兜底驱动", gdrv::LegacyServicePresent() ? "存在（可清）" : "无",
+                 gdrv::LegacyServicePresent() ? Warning : TextDim, false);
+
+        ImGui::SetCursorScreenPos(ImVec2(r0.x + 20, r0.y + panelH - 46.0f));
+        if (Button("立即隐身 5 秒 (F10)", ImVec2(170, 30), false)) esp::PanicHide(5.0f);
+        ImGui::SameLine(0, 8);
+        if (Button("清理 gdrv", ImVec2(96, 30), false)) {
+            if (gdrv::RemoveLegacyService()) ik.Log("已清理 gdrv 服务");
+            else                             ik.Log("清理 gdrv 失败");
+        }
+    }
+
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + panelH + kGap));
+
+    // ---- 日志 ----
+    const ImVec2 lp = ImGui::GetCursorScreenPos();
+    const ImVec2 lp1(lp.x + avail.x, lp.y + (avail.y - panelH - kGap));
+    Card(lp, lp1, false);
+    if (fBody) ImGui::PushFont(fBody);
+    TextAt(ImVec2(lp.x + 20, lp.y + 16), Text, "日志");
+    if (fBody) ImGui::PopFont();
+
+    ImGui::SetCursorScreenPos(ImVec2(lp.x + 18, lp.y + 46));
+    ImGui::BeginChild("##log", ImVec2((lp1.x - lp.x) - 36, (lp1.y - lp.y) - 62), false);
+    const auto lines = ik.LogTail(200);
+    if (fSmall) ImGui::PushFont(fSmall);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        ImGui::PushStyleColor(ImGuiCol_Text, V4(TextDim));
+        ImGui::TextUnformatted(lines[i].c_str());
+        ImGui::PopStyleColor();
+    }
+    if (fSmall) ImGui::PopFont();
+    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 8.0f) ImGui::SetScrollHereY(1.0f);
+    ImGui::EndChild();
+    ImGui::Dummy(ImVec2(0, 8));
 }
 
 } // namespace
 
-// ----------------------------------------------------------------------------
+// ---------------------------------------------------------------- 入口
 void DrawPanel(crs::Instakill& ik) {
     ImGuiIO& io = ImGui::GetIO();
 
@@ -57,446 +687,32 @@ void DrawPanel(crs::Instakill& ik) {
     const ImGuiWindowFlags wf =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
-        ImGuiWindowFlags_NoSavedSettings;
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
 
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, V4(PrimaryBg));
     ImGui::Begin("##root", nullptr, wf);
-
-    // ---------------- 标题 ----------------
-    ImGui::SetWindowFontScale(1.45f);
-    ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::Text));
-    ImGui::TextUnformatted("子弹秒杀控制台");
-    ImGui::PopStyleColor();
-    ImGui::SetWindowFontScale(1.0f);
-
-    ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
-    ImGui::TextUnformatted("hitpoints__dmgMult 倍率注入 · R3 内核通道 · 全程不建用户态句柄");
     ImGui::PopStyleColor();
 
-    // ---------------- 通道状态 ----------------
-    SectionTitle("通道");
+    const ImVec2 size = io.DisplaySize;
+    DrawBackdrop(size);
+    DrawRail(ImVec2(0, 0), size.y);
+    DrawTopBar(ImVec2(kRailW, 0), size.x - kRailW);
 
-    const bool loaded   = phys::Loaded();
-    const bool attached = phys::Attached();
-    const crs::Snapshot snap = ik.Get();
+    // 内容区
+    ImGui::SetCursorScreenPos(ImVec2(kRailW + kPad, kTopH + kPad));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::BeginChild("##content", ImVec2(size.x - kRailW - kPad * 2.0f, size.y - kTopH - kPad * 1.2f), false);
 
-    // 通道路径：驱动（内核读） / 用户态（OpenProcess）
-    Row("读写通道", phys::BackendName(), attached ? Theme::Success : Theme::TextDim);
-    // 注意：这一行说的是老的 R3 PhysMem 通道，不是我们自己的 crsed 驱动。
-    // 走 crsd / gdrv 时它一直是"不可用"，属于正常，别再画成警告色。
-    Row("R3 通道", loaded ? "可用（PhysMem 内核读）"
-                          : "不可用（签名被吊销，正常）",
-        loaded ? Theme::Success : Theme::TextDim);
-
-    if (!attached) {
-        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
-        ImGui::TextWrapped("驱动起不来时程序会自动走用户态：游戏必须直开 win64\\cuisine_royale.exe，"
-                           "经 cuisine_royale_BE.exe 启动的话 BEDaisy 会把句柄权限剥掉。");
-        ImGui::PopStyleColor();
+    switch (g_page) {
+    case kHome:     PageHome(ik); break;
+    case kEsp:      PageEsp(ik); break;
+    case kFunc:     PageFunc(ik); break;
+    default:        PageSettings(ik); break;
     }
-
-    if (attached) {
-        char pidbuf[96];
-        std::snprintf(pidbuf, sizeof(pidbuf), "%s  (PID %lu)", crs::kExe, phys::Pid());
-        Row("进程", pidbuf, Theme::Text);
-        Row("模块基址", Hex(phys::Base()), Theme::Text);
-
-        char stbuf[96];
-        const bool stampOk = (phys::ClientStamp() == crs::kStamp);
-        std::snprintf(stbuf, sizeof(stbuf), "0x%08X%s", phys::ClientStamp(),
-                      stampOk ? "  （与偏移表一致）" : "  （与偏移表不一致！）");
-        Row("客户端 stamp", stbuf, stampOk ? Theme::Success : Theme::Warning);
-
-        // 人物基址（= 离相机最近那个实体的 transform 位置列）
-        if (snap.selfPosAddr) {
-            char b[160];
-            std::snprintf(b, sizeof(b), "%s   (%.2f, %.2f, %.2f)",
-                          Hex(snap.selfPosAddr).c_str(),
-                          snap.selfPos[0], snap.selfPos[1], snap.selfPos[2]);
-            Row("本机角色", b, Theme::Text);
-        }
-
-        // gdrv 通道的底层信息（排错用）
-        if (phys::CurrentBackend() == phys::Backend::Gdrv) {
-            const gdrv::Info gi = gdrv::GetInfo();
-            char b[224];
-            std::snprintf(b, sizeof(b), "nt=0x%llX  sysCR3=0x%llX  procCR3=0x%llX",
-                          (unsigned long long)gi.ntoskrnl,
-                          (unsigned long long)gi.sysCr3,
-                          (unsigned long long)gi.procCr3);
-            Row("gdrv", b, Theme::TextDim);
-        }
-    } else {
-        Row("进程", "未附加", Theme::Warning);
-        Row("说明", phys::LastError(), Theme::TextDim);
-    }
-
-    // 附加按钮（驱动用上面「驱动管理」区，这里只管附加）
-    if (!attached) {
-        if (ImGui::Button("附加游戏", ImVec2(150, 28))) {
-            if (phys::Attach(crs::kExe)) ik.Log("附加成功：pid=%lu base=0x%llX",
-                                                phys::Pid(), (unsigned long long)phys::Base());
-            else ik.Log("附加失败：%s", phys::LastError());
-        }
-        ImGui::SameLine();
-    }
-    if (attached) {
-        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextDim));
-        ImGui::Text("目标实体 %d 个 · selfTeam %d · 扫描 archetype %d · 耗时 %d ms",
-                    (int)snap.targets.size(), snap.selfTeam, snap.archetypes, snap.msElapsed);
-        ImGui::PopStyleColor();
-    }
-
-    // ---------------- 大开关 ----------------
-    ImGui::Dummy(ImVec2(0, 6));
-    const bool on = ik.Running();
-    ImGui::PushStyleColor(ImGuiCol_Button,        on ? V4(Theme::Success) : V4(Theme::SurfaceHi));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? V4(Theme::Success) : V4(Theme::Border));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  on ? V4(Theme::Success) : V4A(Theme::Accent, 0.30f));
-    ImGui::PushStyleColor(ImGuiCol_Text,          on ? V4(Theme::OnAccent) : V4(Theme::Text));
-
-    char btn[96];
-    std::snprintf(btn, sizeof(btn), on ? "●  秒杀 运行中      点击关闭  (F7)"
-                                      : "○  秒杀 已关闭      点击开启  (F7)");
-    const ImVec2 btnSize(ImGui::GetContentRegionAvail().x, 48.0f);
-    if (ImGui::Button(btn, btnSize)) ik.Toggle();
-    ImGui::PopStyleColor(4);
-
-    // ---------------- 倍率 ----------------
-    static float multBuf = 1000.0f;
-    static bool  multInit = false;
-    if (!multInit) { multInit = true; multBuf = ik.Mult(); }
-
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextDim));
-    ImGui::TextUnformatted("倍率");
-    ImGui::PopStyleColor();
-    ImGui::SameLine(112.0f);
-
-    ImGui::SetNextItemWidth(110.0f);
-    ImGui::InputFloat("##mult", &multBuf, 0.0f, 0.0f, "%.0f");
-    ImGui::SameLine();
-    if (ImGui::Button("100", ImVec2(56, 0)))   { multBuf = 100.0f;   ik.SetMult(multBuf); }
-    ImGui::SameLine();
-    if (ImGui::Button("1000", ImVec2(60, 0)))  { multBuf = 1000.0f;  ik.SetMult(multBuf); }
-    ImGui::SameLine();
-    if (ImGui::Button("10000", ImVec2(66, 0))) { multBuf = 10000.0f; ik.SetMult(multBuf); }
-    ImGui::SameLine();
-    if (ImGui::Button("应用", ImVec2(66, 0)))  { ik.SetMult(multBuf); }
-
-    // ---------------- 选项 ----------------
-    ImGui::Dummy(ImVec2(0, 4));
-    bool bn = ik.breakNewbie.load();
-    if (ImGui::Checkbox("破新手保护", &bn)) {
-        ik.breakNewbie.store(bn);
-        ik.Log("破新手保护 = %s", bn ? "开" : "关");
-        if (ik.Running()) ik.ForceScan();
-    }
-    ImGui::SameLine(150.0f);
-    bool it = ik.ignoreTeam.load();
-    if (ImGui::Checkbox("忽略队伍", &it)) {
-        ik.ignoreTeam.store(it);
-        ik.Log("忽略队伍 = %s", it ? "开" : "关");
-        if (ik.Running()) ik.ForceScan();
-    }
-    ImGui::SameLine(272.0f);
-    bool sd = ik.skipDead.load();
-    if (ImGui::Checkbox("跳过已死亡", &sd)) {
-        ik.skipDead.store(sd);
-        ik.Log("跳过已死亡 = %s", sd ? "开" : "关");
-        if (ik.Running()) ik.ForceScan();
-    }
-
-    // ---------------- 动作 ----------------
-    ImGui::Dummy(ImVec2(0, 2));
-    if (ImGui::Button("立即重扫  (F5)", ImVec2(140, 30))) ik.ForceScan();
-    ImGui::SameLine();
-    if (ImGui::Button("打印报告  (F9)", ImVec2(140, 30))) ik.DumpReport();
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Button, V4A(Theme::Danger, 0.28f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, V4A(Theme::Danger, 0.45f));
-    if (ImGui::Button("恢复原值", ImVec2(120, 30))) ik.RestoreAll();
-    ImGui::PopStyleColor(2);
-
-    // ---------------- 目标列表 ----------------
-    char hdr[96];
-    std::snprintf(hdr, sizeof(hdr), "目标实体  %d 个", (int)snap.targets.size());
-    SectionTitle(hdr);
-
-    if (!snap.ok && !snap.err.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::Warning));
-        ImGui::TextWrapped("%s", snap.err.c_str());
-        ImGui::PopStyleColor();
-    }
-
-    const ImGuiTableFlags tf = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit;
-    if (ImGui::BeginTable("##targets", 7, tf, ImVec2(0, 210))) {
-        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 32.0f);
-        ImGui::TableSetupColumn("arch", ImGuiTableColumnFlags_WidthFixed, 52.0f);
-        ImGui::TableSetupColumn("row", ImGuiTableColumnFlags_WidthFixed, 40.0f);
-        ImGui::TableSetupColumn("team", ImGuiTableColumnFlags_WidthFixed, 48.0f);
-        ImGui::TableSetupColumn("距离", ImGuiTableColumnFlags_WidthFixed, 74.0f);
-        ImGui::TableSetupColumn("dmgMult 地址", ImGuiTableColumnFlags_WidthFixed, 148.0f);
-        ImGui::TableSetupColumn("当前", ImGuiTableColumnFlags_WidthFixed, 64.0f);
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableHeadersRow();
-
-        for (int i = 0; i < (int)snap.targets.size(); ++i) {
-            const crs::Target& t = snap.targets[i];
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn(); ImGui::Text("%d", i + 1);
-            ImGui::TableNextColumn(); ImGui::Text("%d", t.arch);
-            ImGui::TableNextColumn(); ImGui::Text("%d", t.row);
-            ImGui::TableNextColumn(); ImGui::Text("%d", t.team);
-            ImGui::TableNextColumn();
-            if (t.dist >= 0.0f) ImGui::Text("%.1f m", t.dist);
-            else ImGui::TextUnformatted("-");
-            ImGui::TableNextColumn(); ImGui::Text("%s", Hex(t.dmgAddr).c_str());
-            ImGui::TableNextColumn();
-            if (t.cur >= 0.0f) ImGui::Text("%.0f", t.cur);
-            else ImGui::TextUnformatted("-");
-        }
-        ImGui::EndTable();
-    }
-
-    // ---------------- 驱动管理 ----------------
-    SectionTitle("驱动管理（crsed_rw.sys）");
-    {
-        const crsd::Status cs = crsd::QueryStatus();
-        char sb[200];
-
-        Row("权限", cs.isAdmin ? "管理员" : "非管理员（装驱动必须管理员）",
-            cs.isAdmin ? Theme::Success : Theme::Warning);
-
-        std::snprintf(sb, sizeof(sb), "%s%s", cs.sysFound ? cs.sysName : "未找到",
-                      cs.sysFound ? "" : "（放 exe 同目录）");
-        Row("驱动文件", sb, cs.sysFound ? Theme::Text : Theme::Warning);
-
-        std::snprintf(sb, sizeof(sb), "%s ｜ %s ｜ %s",
-                      cs.serviceExists ? "服务已安装" : "服务未安装",
-                      cs.serviceRunning ? "运行中" : "未运行",
-                      cs.deviceOpen ? "设备已打开" : "设备打不开");
-        Row("状态", sb, cs.deviceOpen ? Theme::Success
-                                      : (cs.serviceExists ? Theme::Warning : Theme::TextDim));
-
-        std::snprintf(sb, sizeof(sb), "安全启动 %s ｜ 内存完整性 %s ｜ 阻止列表 %s",
-                      cs.secureBootOn ? "开" : "关",
-                      cs.hvciOn ? "开" : "关",
-                      cs.blocklistOn ? "开" : "关");
-        Row("前置条件", sb, (cs.secureBootOn || cs.hvciOn) ? Theme::Warning : Theme::TextDim);
-
-        Row("提示", cs.hint, cs.deviceOpen ? Theme::Success : Theme::TextDim);
-
-        if (ImGui::Button("安装 / 启动驱动", ImVec2(170, 30))) {
-            if (crsd::Install()) ik.Log("驱动：%s", crsd::LastError());
-            else                 ik.Log("驱动安装失败：%s", crsd::LastError());
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("卸载驱动", ImVec2(110, 30))) {
-            phys::Detach();                       // 先把通道放掉，否则驱动卸不掉
-            if (crsd::Uninstall()) ik.Log("驱动：%s", crsd::LastError());
-            else                   ik.Log("卸载失败：%s", crsd::LastError());
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("重启驱动", ImVec2(110, 30))) {
-            phys::Detach();
-            if (crsd::Restart()) ik.Log("驱动已重启：%s", crsd::LastError());
-            else                 ik.Log("驱动重启失败：%s", crsd::LastError());
-        }
-
-        // ---- 清理历史残留 ----
-        const bool gdrvPresent = gdrv::LegacyServicePresent();
-        Row("gdrv 兜底驱动", gdrvPresent ? "存在（早期手工装的，可清）" : "无",
-            gdrvPresent ? Theme::Warning : Theme::TextDim);
-
-        if (ImGui::Button("清理残留服务", ImVec2(150, 28))) {
-            crsd::CleanupStale();
-            ik.Log("%s", crsd::LastError());
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("清理 gdrv（可再重建）", ImVec2(190, 28))) {
-            if (gdrv::RemoveLegacyService()) ik.Log("已清理 gdrv 服务（真要兜底时会用内嵌 blob 重建）");
-            else                             ik.Log("清理 gdrv 失败");
-        }
-    }
-
-    // ---------------- ESP（人物 / 物品） ----------------
-    SectionTitle("ESP（人物 / 物品）");
-    {
-        esp::Options o = esp::GetOptions();
-        bool changed = false;
-
-        if (ImGui::Checkbox("总开关  (F8)", &o.enabled)) changed = true;
-        ImGui::SameLine();
-        if (ImGui::Checkbox("人物", &o.players)) changed = true;
-        ImGui::SameLine();
-        if (ImGui::Checkbox("物品", &o.items)) changed = true;
-
-        if (ImGui::Checkbox("画框", &o.showBoxes)) changed = true;
-        ImGui::SameLine();
-        if (ImGui::Checkbox("血条", &o.showHealth)) changed = true;
-        ImGui::SameLine();
-        if (ImGui::Checkbox("距离", &o.showDistance)) changed = true;
-
-        if (ImGui::Checkbox("跳过尸体", &o.skipDead)) changed = true;
-        ImGui::SameLine();
-        if (ImGui::Checkbox("只画地面物品", &o.itemsOnGround)) changed = true;
-
-        ImGui::TextUnformatted("队伍");
-        ImGui::SameLine();
-        if (ImGui::RadioButton("全部", &o.teamMode, 0)) changed = true;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("只敌人", &o.teamMode, 1)) changed = true;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("只队友", &o.teamMode, 2)) changed = true;
-
-        // ---- 物品分类 ----
-        ImGui::Dummy(ImVec2(0, 2));
-        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
-        ImGui::TextUnformatted("物品分类");
-        ImGui::PopStyleColor();
-        {
-            struct CatBox { const char* label; uint32_t bit; };
-            const CatBox cats[7] = {
-                { "枪械", itemdb::kWeapon },
-                { "弹药", itemdb::kAmmo },
-                { "箱子", itemdb::kContainer },
-                { "药品", itemdb::kMedical },
-                { "辅助", itemdb::kUtility },
-                { "buff", itemdb::kBuff },
-                { "其他", itemdb::kOther },
-            };
-            for (int i = 0; i < 7; ++i) {
-                bool on = (o.itemCats & cats[i].bit) != 0;
-                if (ImGui::Checkbox(cats[i].label, &on)) {
-                    if (on) o.itemCats |= cats[i].bit;
-                    else    o.itemCats &= ~cats[i].bit;
-                    changed = true;
-                }
-                if (i != 6) ImGui::SameLine();
-            }
-            if (ImGui::Button("全选", ImVec2(70, 0)))  { o.itemCats = itemdb::kAll; changed = true; }
-            ImGui::SameLine();
-            if (ImGui::Button("全不选", ImVec2(70, 0))) { o.itemCats = 0; changed = true; }
-            ImGui::SameLine();
-            if (ImGui::Checkbox("隐藏未知物品", &o.hideUnknown)) changed = true;
-            ImGui::SameLine();
-            char tb[64];
-            std::snprintf(tb, sizeof(tb), "（中文名表 %d 条）", itemdb::TableSize());
-            ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
-            ImGui::TextUnformatted(tb);
-            ImGui::PopStyleColor();
-        }
-
-        if (ImGui::Checkbox("叠层自检（不读内存，只画 3 个假框）", &o.preview)) changed = true;
-
-        ImGui::SetNextItemWidth(280);
-        if (ImGui::SliderFloat("人物最远距离", &o.maxPlayerDist, 10.0f, 1000.0f, "%.0f m")) changed = true;
-        ImGui::SetNextItemWidth(280);
-        if (ImGui::SliderFloat("物品最远距离", &o.maxItemDist, 10.0f, 500.0f, "%.0f m")) changed = true;
-        ImGui::SetNextItemWidth(280);
-        if (ImGui::SliderFloat("标签最远距离（0=不限）", &o.labelMaxDist, 0.0f, 500.0f, "%.0f m")) changed = true;
-        ImGui::SameLine();
-        if (ImGui::Checkbox("文字底衬", &o.labelBg)) changed = true;
-
-        if (changed) esp::SetOptions(o);
-
-        const esp::Stats s = esp::GetStats();
-        char buf[160];
-
-        Row("叠层窗口", s.overlayReady ? "就绪" : "未启动",
-            s.overlayReady ? Theme::Success : Theme::Warning);
-
-        std::snprintf(buf, sizeof(buf), "人物 %d 个 / 物品 %d 个", s.drawnPlayers, s.drawnItems);
-        Row("已画", buf, Theme::Text);
-
-        std::snprintf(buf, sizeof(buf), "人物 arch %d / 物品 arch %d / 列总数 %u%s",
-                      s.archPlayers, s.archItems, s.maxAdo, s.truncated ? "（超读窗）" : "");
-        Row("archetype", buf, Theme::TextDim);
-
-        std::snprintf(buf, sizeof(buf), "建缓存 %d ms ｜ 单帧 %.1f ms", s.buildMs, s.frameMs);
-        Row("耗时", buf, (s.frameMs > 25.0f) ? Theme::Warning : Theme::TextDim);
-
-        if (ImGui::Button("导出结构（esp-struct.txt）", ImVec2(230, 26))) {
-            const bool ok = esp::DumpStructure("esp-struct.txt");
-            ik.Log(ok ? "结构已导出：程序同目录的 esp-struct.txt" : "结构导出失败（未附加？）");
-        }
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
-        ImGui::TextUnformatted("（对局里点一次，把文件发我）");
-        ImGui::PopStyleColor();
-
-        std::snprintf(buf, sizeof(buf), "%d（自己队伍 %d）", s.entsPlayers, s.selfTeam);
-        Row("人物实体", buf, Theme::TextDim);
-
-        std::snprintf(buf, sizeof(buf), "%.0f", s.fps);
-        Row("帧率", buf, Theme::TextDim);
-
-        Row("说明", s.note[0] ? s.note : "（未运行）", Theme::TextDim);
-    }
-
-    // ---------------- 武器（无后坐力 / 无扩散） ----------------
-    SectionTitle("武器（无后坐力 / 无扩散）");
-    {
-        weapon::Options wo = weapon::GetOptions();
-        bool wch = false;
-        if (ImGui::Checkbox("无后坐力  (F6)", &wo.noRecoil)) wch = true;
-        ImGui::SameLine();
-        if (ImGui::Checkbox("无扩散", &wo.noSpread)) wch = true;
-        if (wch) weapon::SetOptions(wo);
-
-        const weapon::Stats ws = weapon::GetStats();
-        char wb[200];
-        Row("状态", ws.active ? "补写中（每 400ms 一次）" : "关闭",
-            ws.active ? Theme::Success : Theme::TextDim);
-        std::snprintf(wb, sizeof(wb), "arch %d ｜ 列 %d ｜ 轮 %d", ws.archs, ws.cols, ws.ticks);
-        Row("扫描", wb, Theme::TextDim);
-        std::snprintf(wb, sizeof(wb), "上轮写入 %d ｜ 被回写 %d ｜ 已记原值 %d",
-                      ws.written, ws.reverted, ws.recalled);
-        Row("写入", wb, (ws.archs == 0 || ws.written == 0) ? Theme::Warning : Theme::TextDim);
-    }
-
-    // ---------------- 反截图 ----------------
-    SectionTitle("反截图");
-    {
-        const esp::Stats es = esp::GetStats();
-        if (es.captureExcluded) {
-            Row("叠层排除捕获", "已启用（WDA_EXCLUDEFROMCAPTURE）", Theme::Success);
-        } else {
-            char cb[96];
-            std::snprintf(cb, sizeof(cb), "未生效（GetLastError=%d）", es.captureErr);
-            Row("叠层排除捕获", cb, Theme::Warning);
-        }
-        Row("控制台窗口", "已请求排除（Win10 2004+ 生效）", Theme::TextDim);
-        if (ImGui::Button("立即隐身 5 秒  (F10)", ImVec2(210, 28))) esp::PanicHide(5.0f);
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
-        ImGui::TextUnformatted(esp::PanicActive() ? "隐身中…" : "（临时隐藏叠层）");
-        ImGui::PopStyleColor();
-    }
-
-    // ---------------- 日志 ----------------
-    SectionTitle("日志");
-
-    float logH = ImGui::GetContentRegionAvail().y - 6.0f;
-    if (logH < 70.0f) logH = 70.0f;
-
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, V4(Theme::SecondaryBg));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Theme::RadiusCard);
-    ImGui::BeginChild("##log", ImVec2(0, logH), ImGuiChildFlags_Borders);
-
-    // 到底了才跟着滚，用户翻上去看就不打断
-    const bool stick = (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 8.0f);
-    const auto lines = ik.LogTail(200);
-    ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextDim));
-    for (size_t i = 0; i < lines.size(); ++i) ImGui::TextUnformatted(lines[i].c_str());
-    ImGui::PopStyleColor();
-    if (stick) ImGui::SetScrollHereY(1.0f);
 
     ImGui::EndChild();
     ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
 
     ImGui::End();
     ImGui::PopStyleVar();
