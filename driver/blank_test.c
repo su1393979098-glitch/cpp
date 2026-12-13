@@ -14,6 +14,12 @@
 // 对方签完把文件发回来，先对 SHA256 —— 和你发出去的那份不一样就别用。
 // ============================================================================
 
+// 架构宏必须先于任何头文件：ntdef.h 靠 _AMD64_ 判断目标架构，
+// 手工 cl 只要有一环没把 /D_AMD64_ 传到就是 C1189。
+#if !defined(_AMD64_) && (defined(_M_AMD64) || defined(_M_X64))
+#define _AMD64_ 1
+#endif
+
 #include <ntddk.h>
 
 #define BLANK_DEVICE_NAME  L"\\Device\\BlankSigTest"
