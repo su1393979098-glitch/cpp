@@ -77,11 +77,8 @@ void SendMouseMove(float dx, float dy) {
 // 游戏每帧会重写相机，所以必须高频写；实测 2ms 一次能占到 85%。
 bool WriteCameraAim(float tx, float ty, float tz, float maxDeg) {
     if (!g_camTf) return false;
-    const uint32_t pid = phys::Pid();
-    if (!pid) return false;
-
     float buf[48] = {};
-    if (!phys::Read(pid, g_camTf, buf, sizeof(buf))) return false;
+    if (!phys::Read(g_camTf, buf, sizeof(buf))) return false;
 
     const float fw[3] = { buf[6], buf[7], buf[8] };      // 当前第 3 行
     float d[3] = { tx - g_camPos[0], ty - g_camPos[1], tz - g_camPos[2] };
@@ -117,7 +114,7 @@ bool WriteCameraAim(float tx, float ty, float tz, float maxDeg) {
     r[2] = u[0]*d[1] - u[1]*d[0];
 
     float out[9] = { r[0], r[1], r[2], u[0], u[1], u[2], d[0], d[1], d[2] };
-    return phys::Write(pid, g_camTf, out, sizeof(out));
+    return phys::Write(g_camTf, out, sizeof(out));
 }
 
 void SetNote(const char* fmt, ...) {

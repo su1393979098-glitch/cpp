@@ -689,7 +689,7 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
     g_stats.entsPlayers = 0;
     std::vector<aim::Candidate> aimList;
     if (!g_cache.valid) {
-        aim::SubmitFrame(nullptr, 0, 0, 0, -1);
+        aim::SubmitFrame(nullptr, 0, 0, 0, -1, nullptr, 0);
         return;
     }
 
