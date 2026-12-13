@@ -270,6 +270,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         bool dumped = false;
         for (int i = 1; argv && i < argc; ++i) {
             if (wcscmp(argv[i], L"--shot") == 0) g_shotFrames = 30;
+            if (wcscmp(argv[i], L"--page") == 0 && i + 1 < argc) { ui::SetPage(_wtoi(argv[i + 1])); ++i; }
             if (wcscmp(argv[i], L"--dump") == 0) {
                 const bool ok = esp::DumpStructure("esp-struct.txt");
                 OutputDebugStringA(ok ? "[dump] ok\n" : "[dump] failed\n");

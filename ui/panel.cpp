@@ -791,6 +791,8 @@ void PageAim(crs::Instakill& ik) {
 
 } // namespace
 
+void SetPage(int page) { if (page >= 0 && page <= 4) g_page = page; }
+
 // ---------------------------------------------------------------- 入口
 void DrawPanel(crs::Instakill& ik) {
     ImGuiIO& io = ImGui::GetIO();
