@@ -363,7 +363,7 @@ void PageEsp(crs::Instakill& ik) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float colW = (avail.x - kGap) * 0.5f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float panelH = 372.0f;
+    const float panelH = 460.0f;
 
     auto panel = [&](ImVec2 p0, const char* title) {
         const ImVec2 p1(p0.x + colW, p0.y + panelH);
@@ -688,7 +688,7 @@ void PageAim(crs::Instakill& ik) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float colW = (avail.x - kGap) * 0.5f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float panelH = 380.0f;
+    const float panelH = 470.0f;
 
     auto panel = [&](ImVec2 p0, const char* title) {
         const ImVec2 p1(p0.x + colW, p0.y + panelH);
