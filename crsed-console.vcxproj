@@ -68,6 +68,7 @@
     <ClCompile Include="crs\ecs.cpp" />
     <ClCompile Include="crs\instakill.cpp" />
     <ClCompile Include="crs\esp.cpp" />
+    <ClCompile Include="crs\itemdb.cpp" />
     <ClCompile Include="ui\panel.cpp" />
     <ClCompile Include="imgui\imgui.cpp" />
     <ClCompile Include="imgui\imgui_draw.cpp" />
@@ -86,6 +87,7 @@
     <ClInclude Include="crs\ecs.h" />
     <ClInclude Include="crs\instakill.h" />
     <ClInclude Include="crs\esp.h" />
+    <ClInclude Include="crs\itemdb.h" />
     <ClInclude Include="ui\panel.h" />
     <ClInclude Include="ui_theme.h" />
     <ClInclude Include="PhysMem.h" />

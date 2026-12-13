@@ -3,6 +3,7 @@
 #include "../crs/instakill.h"
 #include "../crs/offsets.h"
 #include "../crs/esp.h"
+#include "../crs/itemdb.h"
 #include "../mem/gdrv.h"
 #include "../mem/phys_mem.h"
 #include "../ui_theme.h"
@@ -288,6 +289,44 @@ void DrawPanel(crs::Instakill& ik) {
         if (ImGui::Checkbox("只画地面物品", &o.itemsOnGround)) changed = true;
         ImGui::SameLine();
         if (ImGui::Checkbox("显示队友", &o.drawTeammates)) changed = true;
+
+        // ---- 物品分类 ----
+        ImGui::Dummy(ImVec2(0, 2));
+        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
+        ImGui::TextUnformatted("物品分类");
+        ImGui::PopStyleColor();
+        {
+            struct CatBox { const char* label; uint32_t bit; };
+            const CatBox cats[7] = {
+                { "枪械", itemdb::kWeapon },
+                { "弹药", itemdb::kAmmo },
+                { "箱子", itemdb::kContainer },
+                { "药品", itemdb::kMedical },
+                { "辅助", itemdb::kUtility },
+                { "buff", itemdb::kBuff },
+                { "其他", itemdb::kOther },
+            };
+            for (int i = 0; i < 7; ++i) {
+                bool on = (o.itemCats & cats[i].bit) != 0;
+                if (ImGui::Checkbox(cats[i].label, &on)) {
+                    if (on) o.itemCats |= cats[i].bit;
+                    else    o.itemCats &= ~cats[i].bit;
+                    changed = true;
+                }
+                if (i != 6) ImGui::SameLine();
+            }
+            if (ImGui::Button("全选", ImVec2(70, 0)))  { o.itemCats = itemdb::kAll; changed = true; }
+            ImGui::SameLine();
+            if (ImGui::Button("全不选", ImVec2(70, 0))) { o.itemCats = 0; changed = true; }
+            ImGui::SameLine();
+            if (ImGui::Checkbox("隐藏未知物品", &o.hideUnknown)) changed = true;
+            ImGui::SameLine();
+            char tb[64];
+            std::snprintf(tb, sizeof(tb), "（中文名表 %d 条）", itemdb::TableSize());
+            ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
+            ImGui::TextUnformatted(tb);
+            ImGui::PopStyleColor();
+        }
 
         if (ImGui::Checkbox("叠层自检（不读内存，只画 3 个假框）", &o.preview)) changed = true;
 

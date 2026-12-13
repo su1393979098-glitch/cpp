@@ -15,6 +15,7 @@
 
 #include "esp.h"
 
+#include "itemdb.h"
 #include "../mem/phys_mem.h"
 
 #include <windows.h>
@@ -291,7 +292,14 @@ struct Overlay {
     Pen*        penMate = nullptr;
     Pen*        penEnemy = nullptr;
     Pen*        penDead = nullptr;
-    Pen*        penItem = nullptr;
+    // 物品按分类上色（取自 C# ItemKinds.ColorArgb）
+    Pen*        penWeapon = nullptr;
+    Pen*        penAmmo = nullptr;
+    Pen*        penContainer = nullptr;
+    Pen*        penMedical = nullptr;
+    Pen*        penUtility = nullptr;
+    Pen*        penBuff = nullptr;
+    Pen*        penOther = nullptr;
     SolidBrush* brushText = nullptr;
     SolidBrush* brushHpBack = nullptr;
     SolidBrush* brushHpFill = nullptr;
@@ -326,7 +334,13 @@ bool OverlayCreate() {
     g_ov.penMate     = new Pen(Color(235, 90, 235, 120), 1.8f);
     g_ov.penEnemy    = new Pen(Color(235, 255, 80, 80), 1.8f);
     g_ov.penDead     = new Pen(Color(190, 170, 170, 170), 1.2f);
-    g_ov.penItem     = new Pen(Color(210, 255, 205, 60), 1.4f);
+    g_ov.penWeapon    = new Pen(Color(215, 96, 165, 250), 1.5f);   // 蓝
+    g_ov.penAmmo      = new Pen(Color(215, 251, 191, 36), 1.5f);   // 琥珀
+    g_ov.penContainer = new Pen(Color(215, 192, 132, 252), 1.5f);  // 紫
+    g_ov.penMedical   = new Pen(Color(215, 52, 211, 153), 1.5f);   // 绿
+    g_ov.penUtility   = new Pen(Color(215, 229, 231, 235), 1.5f);  // 浅灰
+    g_ov.penBuff      = new Pen(Color(215, 244, 114, 182), 1.5f);  // 粉
+    g_ov.penOther     = new Pen(Color(190, 156, 163, 175), 1.2f);  // 灰
     g_ov.brushText   = new SolidBrush(Color(255, 235, 235, 235));
     g_ov.brushHpBack = new SolidBrush(Color(150, 0, 0, 0));
     g_ov.brushHpFill = new SolidBrush(Color(255, 220, 45, 45));
@@ -347,7 +361,13 @@ void OverlayDestroy() {
     delete g_ov.penMate;     g_ov.penMate = nullptr;
     delete g_ov.penEnemy;    g_ov.penEnemy = nullptr;
     delete g_ov.penDead;     g_ov.penDead = nullptr;
-    delete g_ov.penItem;     g_ov.penItem = nullptr;
+    delete g_ov.penWeapon;    g_ov.penWeapon = nullptr;
+    delete g_ov.penAmmo;      g_ov.penAmmo = nullptr;
+    delete g_ov.penContainer; g_ov.penContainer = nullptr;
+    delete g_ov.penMedical;   g_ov.penMedical = nullptr;
+    delete g_ov.penUtility;   g_ov.penUtility = nullptr;
+    delete g_ov.penBuff;      g_ov.penBuff = nullptr;
+    delete g_ov.penOther;     g_ov.penOther = nullptr;
     delete g_ov.brushText;   g_ov.brushText = nullptr;
     delete g_ov.brushHpBack; g_ov.brushHpBack = nullptr;
     delete g_ov.brushHpFill; g_ov.brushHpFill = nullptr;
@@ -428,13 +448,40 @@ struct Box {
     float hp, maxHp;
     bool  dead;
     bool  isPlayer;
-    char  text[80];
+    uint32_t cat;          // 物品分类（itemdb::Category）
+    char  text[128];
 };
 
+// UTF-8 → UTF-16（物品名是中文，不能按字节放宽）
 void ToWide(const char* s, wchar_t* d, int n) {
-    int i = 0;
-    for (; i < n - 1 && s[i]; ++i) d[i] = (wchar_t)(unsigned char)s[i];
-    d[i] = 0;
+    if (!s || !d || n <= 0) return;
+    d[0] = 0;
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, d, n);
+}
+
+// 按"字符"截断（不是字节），避免把 UTF-8 多字节切开
+std::string Shorten(const std::string& s, size_t maxChars) {
+    size_t chars = 0, i = 0;
+    while (i < s.size()) {
+        const unsigned char c = (unsigned char)s[i];
+        const size_t len = (c < 0x80) ? 1 : ((c >> 5) == 0x06) ? 2 : ((c >> 4) == 0x0E) ? 3 : 4;
+        if (chars == maxChars) return s.substr(0, i) + "..";
+        i += len;
+        ++chars;
+    }
+    return s;
+}
+
+Pen* ItemPenFor(uint32_t cat) {
+    switch (cat) {
+    case itemdb::kWeapon:    return g_ov.penWeapon;
+    case itemdb::kAmmo:      return g_ov.penAmmo;
+    case itemdb::kContainer: return g_ov.penContainer;
+    case itemdb::kMedical:   return g_ov.penMedical;
+    case itemdb::kUtility:   return g_ov.penUtility;
+    case itemdb::kBuff:      return g_ov.penBuff;
+    default:                 return g_ov.penOther;
+    }
 }
 
 void DrawFrame(const std::vector<Box>& boxes) {
@@ -443,12 +490,12 @@ void DrawFrame(const std::vector<Box>& boxes) {
     g_ov.gfx->Clear(Color(0, 0, 0, 0));
     if (!OptEnabled()) return;
 
-    wchar_t wtext[96];
+    wchar_t wtext[192];
     for (size_t i = 0; i < boxes.size(); ++i) {
         const Box& b = boxes[i];
         Pen* pen = b.isPlayer ? (b.dead ? g_ov.penDead
                                        : (b.team == g_stats.selfTeam ? g_ov.penMate : g_ov.penEnemy))
-                              : g_ov.penItem;
+                              : ItemPenFor(b.cat);
 
         if (b.isPlayer) {
             const float bw = b.x1 - b.x0;
@@ -475,7 +522,7 @@ void DrawFrame(const std::vector<Box>& boxes) {
         }
 
         if (b.text[0]) {
-            ToWide(b.text, wtext, 96);
+            ToWide(b.text, wtext, 192);
             g_ov.gfx->DrawString(wtext, -1, g_ov.font, PointF(b.x0, b.y0 - 18.0f), g_ov.brushText);
         }
     }
@@ -602,20 +649,30 @@ void CollectItems(const Mat4& view, const Mat4& proj, int w, int h,
             b.dist = dist;
             b.team = -1;
 
+            // 名字 → 中文名 + 分类（表在 crs_itemdb_data.inc）
+            std::string rawName;
             if (!nm.empty()) {
-                std::string name = ReadEcsString(a.block + (uint64_t)a.name.stride * a.cap + row * (uint64_t)a.name.size);
-                if (name.empty() && a.gunLoc.ok()) {
-                    name = ReadEcsString(a.block + (uint64_t)a.gunLoc.stride * a.cap + row * (uint64_t)a.gunLoc.size);
-                }
-                if (!name.empty()) {
-                    if (g_opt.showDistance)
-                        std::snprintf(b.text, sizeof(b.text), "%s %dm", name.c_str(), (int)(dist + 0.5f));
-                    else
-                        std::snprintf(b.text, sizeof(b.text), "%s", name.c_str());
+                rawName = ReadEcsString(a.block + (uint64_t)a.name.stride * a.cap + row * (uint64_t)a.name.size);
+                if (rawName.empty() && a.gunLoc.ok()) {
+                    rawName = ReadEcsString(a.block + (uint64_t)a.gunLoc.stride * a.cap + row * (uint64_t)a.gunLoc.size);
                 }
             }
-            if (!b.text[0] && g_opt.showDistance)
+
+            const itemdb::Entry ie = itemdb::Resolve(rawName);
+            if (ie.hide) continue;                                    // items/empty 之类
+            if ((ie.cat & g_opt.itemCats) == 0) continue;              // 分类开关
+            if (g_opt.hideUnknown && !ie.translated) continue;         // 表里没有的不画
+
+            b.cat = ie.cat;
+            if (g_opt.showItemName && !ie.name.empty()) {
+                const std::string shown = Shorten(ie.name, 20);
+                if (g_opt.showDistance)
+                    std::snprintf(b.text, sizeof(b.text), "%s %dm", shown.c_str(), (int)(dist + 0.5f));
+                else
+                    std::snprintf(b.text, sizeof(b.text), "%s", shown.c_str());
+            } else if (g_opt.showDistance) {
                 std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
+            }
 
             out.push_back(b);
             ++drawn;
