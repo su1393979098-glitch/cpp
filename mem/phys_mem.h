@@ -22,6 +22,7 @@ namespace phys {
 // 通道类型
 enum class Backend {
     None = 0,     // 没通道
+    Crsd,         // 我们自己的 crsed_rw.sys（IOCTL 读写，无句柄）
     Driver,       // R3 / PhysMem 内核通道（签名可能被吊销，起不来）
     Gdrv,         // gdrv64.sys（BYOVD）+ 页走查，不建任何进程句柄
     UserMode,     // OpenProcess 用户态

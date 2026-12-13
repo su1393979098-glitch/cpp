@@ -1,6 +1,7 @@
 #include "phys_mem.h"
 
 #include "PhysMem.h"
+#include "crsed_drv.h"
 #include "gdrv.h"
 
 #include <windows.h>
@@ -79,6 +80,9 @@ uint64_t ToolhelpModuleBase(DWORD pid, const char* exeName) {
 // ---------- 底层读写（按后端分发） ----------
 bool ReadRaw(uint64_t addr, void* buf, size_t size) {
     if (!addr || !buf || !size) return false;
+    if (g_backend == Backend::Crsd) {
+        return crsd::Read(g_pid, addr, buf, size);
+    }
     if (g_backend == Backend::Driver) {
         return PM_Read((DWORD64)addr, buf, size) ? true : false;
     }
@@ -95,6 +99,9 @@ bool ReadRaw(uint64_t addr, void* buf, size_t size) {
 
 bool WriteRaw(uint64_t addr, const void* buf, size_t size) {
     if (!addr || !buf || !size) return false;
+    if (g_backend == Backend::Crsd) {
+        return crsd::Write(g_pid, addr, buf, size);
+    }
     if (g_backend == Backend::Driver) {
         return PM_Write((DWORD64)addr, const_cast<void*>(buf), size) ? true : false;
     }
@@ -111,6 +118,7 @@ bool WriteRaw(uint64_t addr, const void* buf, size_t size) {
 
 void DetachLocked() {
     if (g_proc) { CloseHandle(g_proc); g_proc = nullptr; }
+    crsd::Shutdown();
     gdrv::Detach();
     g_attached = false;
     g_pid = 0;
@@ -147,6 +155,7 @@ const char* LastError() { return g_err; }
 
 const char* BackendName() {
     switch (g_backend) {
+    case Backend::Crsd:     return "crsed 驱动（WinCacheMgr IOCTL）";
     case Backend::Driver:   return "驱动通道（PhysMem 内核读）";
     case Backend::Gdrv:     return "gdrv 页走查（BYOVD，无句柄）";
     case Backend::UserMode: return "用户态（OpenProcess）";
@@ -206,15 +215,29 @@ bool Attach(const char* exe) {
     uint64_t base = 0;
     bool usedKernel = false;
 
-    // 2) 先试 R3 / PhysMem 驱动后端
-    if (g_driverOk) {
+    // 1) 优先用我们自己的驱动（crsed_rw.sys）——干净、无句柄
+    if (!usedKernel && crsd::EnsureReady()) {
+        uint64_t b = ToolhelpModuleBase(pid, exe);
+        if (!b && gdrv::EnsureReady() && gdrv::Attach(pid)) b = gdrv::ImageBase();  // 只借它拿基址
+        if (b) {
+            unsigned char mz[2] = {};
+            if (crsd::Read(pid, b, mz, sizeof(mz)) && mz[0] == 'M' && mz[1] == 'Z') {
+                g_backend = Backend::Crsd;
+                base = b;
+                usedKernel = true;
+            }
+        }
+    }
+
+    // 2) R3 / PhysMem 驱动后端
+    if (!usedKernel && g_driverOk) {
         if (PM_Attach(pid)) {
             const uint64_t b = PM_GetMainModuleBase(pid);
             if (b) { base = b; usedKernel = true; }
         }
     }
 
-    // 3) R3 不行就上 gdrv（BYOVD + 页走查，仍然不建进程句柄）
+    // 3) 再不行上 gdrv（BYOVD + 页走查，仍然不建进程句柄）
     if (!usedKernel) {
         if (gdrv::EnsureReady() && gdrv::Attach(pid)) {
             g_backend = Backend::Gdrv;
