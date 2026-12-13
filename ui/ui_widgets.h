@@ -43,7 +43,11 @@ inline ImVec2 Mul(ImVec2 a, float k) { return ImVec2(a.x * k, a.y * k); }
 
 // 文字（带字体/颜色，位置由 cursor 决定；不改 cursor）
 inline void TextAt(ImVec2 pos, ImU32 col, const char* text) {
-    ImGui::GetWindowDrawList()->AddText(pos, col, text);
+    // 注意：AddText(pos, col, text) 用的是 ImDrawListSharedData 里的"默认字体大小"，
+    // 不是 PushFont 之后的大小 —— 会导致"量出来 13px、画出来 15px"的文字压到别的控件上。
+    // 所以这里必须显式把当前字体和字号传进去。
+    ImFont* f = ImGui::GetFont();
+    ImGui::GetWindowDrawList()->AddText(f, f ? f->FontSize : ImGui::GetFontSize(), pos, col, text);
 }
 inline void TextAt(ImFont* font, ImVec2 pos, ImU32 col, const char* text) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -144,9 +148,9 @@ inline bool SliderRow(const char* label, float* v, float lo, float hi, const cha
     std::snprintf(val, sizeof(val), fmt, *v);
 
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    dl->AddText(p, Theme::TextDim, label);
+    TextAt(p, Theme::TextDim, label);
     const float vw = ImGui::CalcTextSize(val).x;
-    dl->AddText(ImVec2(p.x + width - vw, p.y), Theme::Text, val);
+    TextAt(ImVec2(p.x + width - vw, p.y), Theme::Text, val);
 
     ImGui::Dummy(ImVec2(width, fs + 6.0f));
 
@@ -227,9 +231,9 @@ inline bool Button(const char* label, ImVec2 size, bool primary, bool danger = f
 inline void KeyValue(ImVec2 p, float width, const char* k, const char* v, ImU32 vcol, bool dashed = true) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float fs = ImGui::GetFontSize();
-    dl->AddText(p, Theme::TextFaint, k);
+    TextAt(p, Theme::TextFaint, k);
     const float vw = ImGui::CalcTextSize(v).x;
-    dl->AddText(ImVec2(p.x + width - vw, p.y), vcol, v);
+    TextAt(ImVec2(p.x + width - vw, p.y), vcol, v);
     if (dashed) {
         const float y = p.y + fs + 8.0f;
         const ImU32 c = A(Theme::Border, 0.6f);

@@ -335,7 +335,7 @@ void PageHome(crs::Instakill& ik) {
     ImGui::EndGroup();
 
     // 日志条（贴在右栏底部）
-    const float logH = 76.0f;
+    const float logH = 88.0f;
     const ImVec2 lg0(rp0.x + 20, rp1.y - logH - 18.0f);
     const ImVec2 lg1(rp1.x - 20, rp1.y - 18.0f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
