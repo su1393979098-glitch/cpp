@@ -1112,6 +1112,107 @@ void PanicHide(float seconds) {
 
 bool PanicActive() { return GetTickCount64() < g_panicUntil.load(); }
 
+
+// ---------------------------------------------------------------- 遮挡采样
+// 输出格式（每行一条）：
+//   E <arch> <row> <eid> team=<t> dist=<d> pos=<x>,<y>,<z>
+//   C <col> <hash8> <size> <hex 前4字节>
+// 对比两次采样里同一个 eid 的 C 行，值发生变化的列就是可疑的遮挡/可见状态。
+bool DumpVisSample(const char* path) {
+    if (!path || !*path) return false;
+    if (!phys::Attached() && !phys::EnsureAttached(kExe)) return false;
+    const uint64_t base = phys::Base();
+    if (!base || !g_cache.valid) return false;
+
+    FILE* f = nullptr;
+    if (fopen_s(&f, path, "wb") != 0 || !f) return false;
+
+    const uint64_t em = base + RVA_EM;
+    uint64_t archDesc = 0, archOff = 0, compIdxT = 0, strideT = 0, sizeT = 0, hashesT = 0;
+    uint32_t numComps = 0;
+    ReadBlock(em + 0x178, &archDesc, 8); ReadBlock(em + 0x180, &archOff, 8);
+    ReadBlock(em + 0x200, &compIdxT, 8); ReadBlock(em + 0x208, &strideT, 8);
+    ReadBlock(em + 0x210, &sizeT, 8);    ReadBlock(em + 0x2F8, &hashesT, 8);
+    ReadBlock(em + 0x320, &numComps, 4);
+    if (!compIdxT || !strideT || !sizeT || !numComps || numComps > 60000) { fclose(f); return false; }
+
+    const uint32_t compSpan = (numComps < (uint32_t)kMaxComps) ? numComps : (uint32_t)kMaxComps;
+    std::vector<uint32_t> hashes(compSpan);
+    if (!ReadBlock(hashesT, hashes.data(), (size_t)compSpan * 4)) { fclose(f); return false; }
+
+    uint64_t offsArr = 0;
+    std::vector<unsigned char> offs((size_t)(kMaxArch + 1) * 4);
+    if (!ReadBlock(archOff, offs.data(), offs.size())) { fclose(f); return false; }
+
+    float cam[3] = { 0, 0, 0 };
+    ReadBlock(base + RVA_CAMPOS, cam, 12);
+    fprintf(f, "# cam=%.2f,%.2f,%.2f\n", cam[0], cam[1], cam[2]);
+
+    int ents = 0;
+    for (size_t ai = 0; ai < g_cache.players.size(); ++ai) {
+        const ArchInfo& a = g_cache.players[ai];
+        if (a.count == 0) continue;
+
+        uint32_t ado = 0, adoNext = 0;
+        std::memcpy(&ado, offs.data() + (size_t)a.arch * 4, 4);
+        std::memcpy(&adoNext, offs.data() + (size_t)a.arch * 4 + 4, 4);
+        if (adoNext <= ado) continue;
+        const uint32_t ncol = adoNext - ado;
+        if (ncol == 0 || ncol > 4000) continue;
+
+        std::vector<unsigned char> ci((size_t)ncol * 2), st((size_t)ncol * 2), sz((size_t)ncol * 2);
+        if (!ReadBlockResilient(compIdxT + (uint64_t)ado * 2, ci.data(), ci.size())) continue;
+        if (!ReadBlockResilient(strideT  + (uint64_t)ado * 2, st.data(), st.size())) continue;
+        if (!ReadBlockResilient(sizeT    + (uint64_t)ado * 2, sz.data(), sz.size())) continue;
+
+        // eid / transform 列
+        int cEid = -1, cTf = -1; uint32_t sEid = 0, sTf = 0;
+        for (uint32_t c = 0; c < ncol; ++c) {
+            uint16_t idx = 0, stride = 0, size = 0;
+            std::memcpy(&idx, ci.data() + (size_t)c * 2, 2);
+            std::memcpy(&stride, st.data() + (size_t)c * 2, 2);
+            std::memcpy(&size, sz.data() + (size_t)c * 2, 2);
+            if (idx >= compSpan) continue;
+            const uint32_t h = hashes[idx];
+            if (h == H_EID && size == 4) { cEid = (int)c; sEid = stride; }
+            else if (h == H_TRANSFORM && size == 48) { cTf = (int)c; sTf = stride; }
+        }
+
+        for (uint32_t row = 0; row < a.count; ++row) {
+            uint32_t eid = 0xFFFFFFFFu;
+            float pos[3] = { 0, 0, 0 };
+            if (cEid >= 0) ReadBlock(a.block + (uint64_t)sEid * a.cap + (uint64_t)row * 4, &eid, 4);
+            if (cTf >= 0)  ReadBlock(a.block + (uint64_t)sTf * a.cap + (uint64_t)row * 48 + kPosOffset, pos, 12);
+            const float dx = pos[0] - cam[0], dy = pos[1] - cam[1], dz = pos[2] - cam[2];
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist < 1.0f || dist > 800.0f) continue;
+
+            int team = -1;
+            if (a.team.ok()) ReadBlock(a.block + (uint64_t)a.team.stride * a.cap + (uint64_t)row * 4, &team, 4);
+
+            fprintf(f, "E %d %u %08X team=%d dist=%.1f pos=%.2f,%.2f,%.2f\n",
+                    a.arch, row, eid, team, dist, pos[0], pos[1], pos[2]);
+            ++ents;
+
+            // 只输出长度 <= 8 的列（标志/计数类），整型列才可能有可见性标志
+            for (uint32_t c = 0; c < ncol; ++c) {
+                uint16_t idx = 0, stride = 0, size = 0;
+                std::memcpy(&idx, ci.data() + (size_t)c * 2, 2);
+                std::memcpy(&stride, st.data() + (size_t)c * 2, 2);
+                std::memcpy(&size, sz.data() + (size_t)c * 2, 2);
+                if (idx >= compSpan || size == 0 || size > 8) continue;
+                unsigned char b[8] = {};
+                if (!ReadBlock(a.block + (uint64_t)stride * a.cap + (uint64_t)row * size, b, size)) continue;
+                fprintf(f, "C %u %08X %u %02X%02X%02X%02X\n", c, hashes[idx], size,
+                        b[0], b[1], b[2], b[3]);
+            }
+        }
+    }
+    fprintf(f, "# entities=%d\n", ents);
+    fclose(f);
+    return true;
+}
+
 // ---------------------------------------------------------------- 结构导出
 // 一次性把当前 ECS 结构写成文本：不扫未知内存，只按已知锚点逐 archetype 读它自己的切片。
 bool DumpStructure(const char* path) {

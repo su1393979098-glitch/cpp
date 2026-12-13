@@ -192,6 +192,13 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             else if (wParam == 6) esp::PanicHide(5.0f);       // F10：一键隐身 5 秒
             else if (wParam == 7) InterlockedExchange(&g_shotRequest, 1);   // F12：界面存图
             else if (wParam == 8) aim::Toggle();               // F4：自瞄总开关
+            else if (wParam == 9) {                            // F3：遮挡采样（找可见性标志位）
+                static int visN = 0;
+                char vp[64];
+                _snprintf_s(vp, sizeof(vp), _TRUNCATE, "vis-%d.txt", ++visN);
+                if (esp::DumpVisSample(vp)) g_ik->Log("遮挡样本已存：%s", vp);
+                else                        g_ik->Log("遮挡采样失败（没附加/缓存空）");
+            }
         }
         return 0;
 
@@ -401,6 +408,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     RegisterHotKey(hwnd, 6, MOD_NOREPEAT, VK_F10);     // 一键隐身 5 秒（反截图）
     RegisterHotKey(hwnd, 7, MOD_NOREPEAT, VK_F12);     // 界面存图（写到 exe 同目录）
     RegisterHotKey(hwnd, 8, MOD_NOREPEAT, VK_F4);      // 自瞄总开关
+    RegisterHotKey(hwnd, 9, MOD_NOREPEAT, VK_F3);      // 遮挡采样
 
     // ESP：独立叠层窗口 + 自己的线程（读内存仍走 phys::）
     esp::Start();

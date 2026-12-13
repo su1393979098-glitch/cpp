@@ -63,6 +63,10 @@ struct Stats {
 // 用来实测"对局里到底有没有玩家 archetype"，不需要 CE。
 bool DumpStructure(const char* path);
 
+// 遮挡采样：把每个玩家行所有列的前 4 字节连同 eid 写出来。
+// 同一敌人在"看得见"和"墙后"各采一次，对比就能找到遮挡标志位。
+bool DumpVisSample(const char* path);
+
 void Start();                 // 起线程 + 建叠层窗口（幂等）
 void Stop();                  // 停线程 + 销毁窗口
 bool Running();
