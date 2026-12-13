@@ -1,87 +1,66 @@
 // ============================================================================
-// crsed_rw.c —— 最小读写驱动（WDM，x64）
+// crsed_rw.c 鈥斺€?鏈€灏忚鍐欓┍鍔紙WDM锛寈64锛?//
+// 鍙仛涓や欢浜嬶細
+//   IOCTL_RW_READ  : 鎸?pid 璇荤洰鏍囪繘绋嬩竴鍧楄櫄鎷熷唴瀛?//   IOCTL_RW_WRITE : 鎸?pid 鍐欑洰鏍囪繘绋嬩竴鍧楄櫄鎷熷唴瀛?//   IOCTL_RW_PING  : 鎺㈡椿锛堜笉纰颁换浣曡繘绋嬶紝瑁呭畬椹卞姩鍏堢‘璁よ澶囬€氫笉閫氾級
 //
-// 只做两件事：
-//   IOCTL_RW_READ  : 按 pid 读目标进程一块虚拟内存
-//   IOCTL_RW_WRITE : 按 pid 写目标进程一块虚拟内存
-//   IOCTL_RW_PING  : 探活（不碰任何进程，装完驱动先确认设备通不通）
-//
-// 设计上刻意保持“干净”：
-//   · 不注册任何回调、不 hook 任何系统函数、不隐藏自身
-//   · 不做 CR3 页走查（那是别人驱动漏洞的用法），只做正规的挂进程上下文拷贝
-//   · 单次传输上限 1MB，避免把内核池吃爆
-//   · 所有异常用 SEH 兜住，坏地址只会返回错误码，不会蓝屏
-//   · 不引用任何 CRT 符号（见下面 RwCopy 的注释）——手工 cl+link 才编得出来
-//
-// 设备名为了不撞已知设备的特征，用常见缓存服务的名字（可用宏改）。
-//
-// 控制台侧 mem/crsed_drv.cpp 用的是 CTL_CODE 之后的完整值：
+// 璁捐涓婂埢鎰忎繚鎸佲€滃共鍑€鈥濓細
+//   路 涓嶆敞鍐屼换浣曞洖璋冦€佷笉 hook 浠讳綍绯荤粺鍑芥暟銆佷笉闅愯棌鑷韩
+//   路 涓嶅仛 CR3 椤佃蛋鏌ワ紙閭ｆ槸鍒汉椹卞姩婕忔礊鐨勭敤娉曪級锛屽彧鍋氭瑙勭殑鎸傝繘绋嬩笂涓嬫枃鎷疯礉
+//   路 鍗曟浼犺緭涓婇檺 1MB锛岄伩鍏嶆妸鍐呮牳姹犲悆鐖?//   路 鎵€鏈夊紓甯哥敤 SEH 鍏滀綇锛屽潖鍦板潃鍙細杩斿洖閿欒鐮侊紝涓嶄細钃濆睆
+//   路 涓嶅紩鐢ㄤ换浣?CRT 绗﹀彿锛堣涓嬮潰 RwCopy 鐨勬敞閲婏級鈥斺€旀墜宸?cl+link 鎵嶇紪寰楀嚭鏉?//
+// 璁惧鍚嶄负浜嗕笉鎾炲凡鐭ヨ澶囩殑鐗瑰緛锛岀敤甯歌缂撳瓨鏈嶅姟鐨勫悕瀛楋紙鍙敤瀹忔敼锛夈€?//
+// 鎺у埗鍙颁晶 mem/crsed_drv.cpp 鐢ㄧ殑鏄?CTL_CODE 涔嬪悗鐨勫畬鏁村€硷細
 //   0x801 -> 0x222004    0x802 -> 0x222008    0x803 -> 0x22200C
 // ============================================================================
 
-// ---------------------------------------------------------------- 架构宏（必须先于任何头文件）
+// ---------------------------------------------------------------- 鏋舵瀯瀹忥紙蹇呴』鍏堜簬浠讳綍澶存枃浠讹級
 //
-// ntdef.h 里是 `#if defined(_AMD64_) … #else #error "No Target Architecture"`。
-// 这个宏平时由 WDK 的 MSBuild 传；手工 cl 只要有一环没传到位（rsp / CL 环境 / 参数转义），
-// 就是 C1189。这里在源码里自己定，编译器本来就定义 _M_AMD64/_M_X64，判定可靠。
-#if !defined(_AMD64_) && (defined(_M_AMD64) || defined(_M_X64))
+// ntdef.h 閲屾槸 `#if defined(_AMD64_) 鈥?#else #error "No Target Architecture"`銆?// 杩欎釜瀹忓钩鏃剁敱 WDK 鐨?MSBuild 浼狅紱鎵嬪伐 cl 鍙鏈変竴鐜病浼犲埌浣嶏紙rsp / CL 鐜 / 鍙傛暟杞箟锛夛紝
+// 灏辨槸 C1189銆傝繖閲屽湪婧愮爜閲岃嚜宸卞畾锛岀紪璇戝櫒鏈潵灏卞畾涔?_M_AMD64/_M_X64锛屽垽瀹氬彲闈犮€?#if !defined(_AMD64_) && (defined(_M_AMD64) || defined(_M_X64))
 #define _AMD64_ 1
 #endif
 
 #include <ntddk.h>
 
 #if !defined(_AMD64_) && !defined(_M_AMD64) && !defined(_M_X64)
-#error "crsed_rw.c 只支持 x64"
+#error "crsed_rw.c 鍙敮鎸?x64"
 #endif
 
-// PsLookupProcessByProcessId 在部分 WDK 头里只经由 ntddk.h 间接可见。
-// 这里给一份与 WDK 完全一致的声明：头里已经有的话是重复但合法的声明，
-// 头里没有的话正好补上，避免 C2065/隐式声明。
-NTKERNELAPI
+// PsLookupProcessByProcessId 鍦ㄩ儴鍒?WDK 澶撮噷鍙粡鐢?ntddk.h 闂存帴鍙銆?// 杩欓噷缁欎竴浠戒笌 WDK 瀹屽叏涓€鑷寸殑澹版槑锛氬ご閲屽凡缁忔湁鐨勮瘽鏄噸澶嶄絾鍚堟硶鐨勫０鏄庯紝
+// 澶撮噷娌℃湁鐨勮瘽姝ｅソ琛ヤ笂锛岄伩鍏?C2065/闅愬紡澹版槑銆?NTKERNELAPI
 NTSTATUS
 PsLookupProcessByProcessId(
     _In_ HANDLE ProcessId,
     _Outptr_ PEPROCESS* Process
     );
 
-// ---------------------------------------------------------------- 名字 / 控制码
-#define CRSED_DEVICE_NAME   L"\\Device\\WinCacheMgr"
+// ---------------------------------------------------------------- 鍚嶅瓧 / 鎺у埗鐮?#define CRSED_DEVICE_NAME   L"\\Device\\WinCacheMgr"
 #define CRSED_SYMLINK_NAME  L"\\DosDevices\\WinCacheMgr"
 
 #define IOCTL_RW_READ   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_RW_WRITE  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_RW_PING   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-#define RW_MAX_XFER     (1024 * 1024)     // 单次最多 1MB
-#define RW_PING_MAGIC   0x52445343UL      // 'CSDR'（小端）
+#define RW_MAX_XFER     (1024 * 1024)     // 鍗曟鏈€澶?1MB
+#define RW_PING_MAGIC   0x52445343UL      // 'CSDR'锛堝皬绔級
 #define RW_PING_VER     1UL
 
 #pragma pack(push, 1)
 typedef struct _RW_HDR {
-    ULONG     pid;      // 目标进程 id
-    ULONG     flags;    // 保留
-    ULONGLONG va;       // 目标虚拟地址
-    ULONGLONG size;     // 字节数
-} RW_HDR;               // 24 字节，后面紧跟 size 字节的数据
-
+    ULONG     pid;      // 鐩爣杩涚▼ id
+    ULONG     flags;    // 淇濈暀
+    ULONGLONG va;       // 鐩爣铏氭嫙鍦板潃
+    ULONGLONG size;     // 瀛楄妭鏁?} RW_HDR;               // 24 瀛楄妭锛屽悗闈㈢揣璺?size 瀛楄妭鐨勬暟鎹?
 typedef struct _RW_PING {
-    ULONG magic;        // 期望 'CSDR'
+    ULONG magic;        // 鏈熸湜 'CSDR'
     ULONG version;      // RW_PING_VER
-    ULONG hdrSize;      // sizeof(RW_HDR)，和用户态对齐检查用
-    ULONG maxXfer;      // 单次上限，用户态别超
-} RW_PING;              // 16 字节
+    ULONG hdrSize;      // sizeof(RW_HDR)锛屽拰鐢ㄦ埛鎬佸榻愭鏌ョ敤
+    ULONG maxXfer;      // 鍗曟涓婇檺锛岀敤鎴锋€佸埆瓒?} RW_PING;              // 16 瀛楄妭
 #pragma pack(pop)
 
-// ---------------------------------------------------------------- 拷贝原语
+// ---------------------------------------------------------------- 鎷疯礉鍘熻
 //
-// 不用 RtlCopyMemory / memcpy / memmove / intrin.h，一个外部符号都不要：
-//   · WDK 头里 RtlCopyMemory 是 memcpy 的宏，手工链接 /NODEFAULTLIB 时
-//     变长拷贝会变成 `call memcpy`，符号一缺就是 LNK2019；
-//   · __movsb 虽然也是内建，但要多一个 intrin.h 的可见性假设。
-// volatile 逐字节循环：编译器不会把它识别成 memcpy 而改回函数调用
-// （volatile 语义禁止这种变换），因此可以 100% 确定不产生任何库依赖。
-// 1MB 上限下这个循环足够快（每次 IOCTL 通常是几十字节到几 KB）。
-//
+// 涓嶇敤 RtlCopyMemory / memcpy / memmove / intrin.h锛屼竴涓閮ㄧ鍙烽兘涓嶈锛?//   路 WDK 澶撮噷 RtlCopyMemory 鏄?memcpy 鐨勫畯锛屾墜宸ラ摼鎺?/NODEFAULTLIB 鏃?//     鍙橀暱鎷疯礉浼氬彉鎴?`call memcpy`锛岀鍙蜂竴缂哄氨鏄?LNK2019锛?//   路 __movsb 铏界劧涔熸槸鍐呭缓锛屼絾瑕佸涓€涓?intrin.h 鐨勫彲瑙佹€у亣璁俱€?// volatile 閫愬瓧鑺傚惊鐜細缂栬瘧鍣ㄤ笉浼氭妸瀹冭瘑鍒垚 memcpy 鑰屾敼鍥炲嚱鏁拌皟鐢?// 锛坴olatile 璇箟绂佹杩欑鍙樻崲锛夛紝鍥犳鍙互 100% 纭畾涓嶄骇鐢熶换浣曞簱渚濊禆銆?// 1MB 涓婇檺涓嬭繖涓惊鐜冻澶熷揩锛堟瘡娆?IOCTL 閫氬父鏄嚑鍗佸瓧鑺傚埌鍑?KB锛夈€?//
 static VOID
 RwCopy(
     PVOID       Dst,
@@ -98,8 +77,7 @@ RwCopy(
     }
 }
 
-// ---------------------------------------------------------------- 挂进程拷贝
-static NTSTATUS
+// ---------------------------------------------------------------- 鎸傝繘绋嬫嫹璐?static NTSTATUS
 CopyWithProcess(
     _In_ ULONG   Pid,
     _In_ PVOID   TargetVa,
@@ -139,7 +117,7 @@ CopyWithProcess(
     return status;
 }
 
-// ---------------------------------------------------------------- 分发
+// ---------------------------------------------------------------- 鍒嗗彂
 static NTSTATUS
 HandleIoCtrl(
     _In_ PDEVICE_OBJECT DeviceObject,
@@ -162,10 +140,10 @@ HandleIoCtrl(
     outLen = stack->Parameters.DeviceIoControl.OutputBufferLength;
     buffer = Irp->AssociatedIrp.SystemBuffer;
 
-    // 出错路径也要给个确定的 0，别让用户态拿到垃圾字节数
+    // 鍑洪敊璺緞涔熻缁欎釜纭畾鐨?0锛屽埆璁╃敤鎴锋€佹嬁鍒板瀮鍦惧瓧鑺傛暟
     Irp->IoStatus.Information = 0;
 
-    // ---- 探活：不碰进程，只回一段能力描述 ----
+    // ---- 鎺㈡椿锛氫笉纰拌繘绋嬶紝鍙洖涓€娈佃兘鍔涙弿杩?----
     if (code == IOCTL_RW_PING) {
         if (buffer != NULL && outLen >= sizeof(RW_PING)) {
             RW_PING* ping = (RW_PING*)buffer;
@@ -190,9 +168,7 @@ HandleIoCtrl(
         goto Done;
     }
 
-    // METHOD_BUFFERED：内核缓冲按 max(inLen,outLen) 分配，
-    // 实际可用长度取两者较小值（读写都需要 24 字节头 + 数据）
-    capacity = inLen < outLen ? inLen : outLen;
+    // METHOD_BUFFERED锛氬唴鏍哥紦鍐叉寜 max(inLen,outLen) 鍒嗛厤锛?    // 瀹為檯鍙敤闀垮害鍙栦袱鑰呰緝灏忓€硷紙璇诲啓閮介渶瑕?24 瀛楄妭澶?+ 鏁版嵁锛?    capacity = inLen < outLen ? inLen : outLen;
 
     {
         RW_HDR* hdr   = (RW_HDR*)buffer;
@@ -254,7 +230,7 @@ DriverUnload(
     }
 }
 
-// ---------------------------------------------------------------- 入口
+// ---------------------------------------------------------------- 鍏ュ彛
 NTSTATUS
 DriverEntry(
     _In_ PDRIVER_OBJECT  DriverObject,

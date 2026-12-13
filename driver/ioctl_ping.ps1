@@ -49,8 +49,7 @@ $IOCTL_PING  = [uint32]0x22200C
 $GENERIC_READ  = [uint32]0x80000000
 $GENERIC_WRITE = [uint32]0x40000000
 $OPEN_EXISTING = [uint32]3
-$SHARE_ALL     = [uint32]3     # FILE_SHARE_READ | FILE_SHARE_WRITE（控制台开着时也能连）
-
+$SHARE_ALL     = [uint32]3     # FILE_SHARE_READ | FILE_SHARE_WRITE锛堟帶鍒跺彴寮€鐫€鏃朵篃鑳借繛锛?
 $SELF = $PID
 
 function Show-Win32([string]$what) {

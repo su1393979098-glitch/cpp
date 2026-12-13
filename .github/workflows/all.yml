@@ -1,20 +1,16 @@
 name: build-all
 
-# 一个文件干完所有事：
-#   job app    -> 编 crsed-console.exe
-#   job driver -> 用 NuGet 版 WDK 编 crsed_rw.sys + blank_test.sys，生成测试证书并签名
+# 涓€涓枃浠跺共瀹屾墍鏈変簨锛?#   job app    -> 缂?crsed-console.exe
+#   job driver -> 鐢?NuGet 鐗?WDK 缂?crsed_rw.sys + blank_test.sys锛岀敓鎴愭祴璇曡瘉涔﹀苟绛惧悕
 #
-# 用法：仓库根目录建 .github/workflows/all.yml，把本文件内容粘进去，
-#       Actions -> build-all -> Run workflow。
-
+# 鐢ㄦ硶锛氫粨搴撴牴鐩綍寤?.github/workflows/all.yml锛屾妸鏈枃浠跺唴瀹圭矘杩涘幓锛?#       Actions -> build-all -> Run workflow銆?
 on:
   workflow_dispatch: {}
   push:
     branches: [ main, master ]
 
 jobs:
-  # ---------------------------------------------------------------- 主程序
-  app:
+  # ---------------------------------------------------------------- 涓荤▼搴?  app:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -51,7 +47,7 @@ jobs:
           path: out/crsed-console.exe
           if-no-files-found: error
 
-  # ---------------------------------------------------------------- 内核驱动
+  # ---------------------------------------------------------------- 鍐呮牳椹卞姩
   driver:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -67,7 +63,7 @@ jobs:
           if (Test-Path 'driver\crsed_rw.c')   { Add-Content $env:GITHUB_ENV 'DRV_DIR=driver' }
           elseif (Test-Path 'crsed_rw.c')      { Add-Content $env:GITHUB_ENV 'DRV_DIR=.' }
           elseif (Test-Path 'driver\blank_test.c') { Add-Content $env:GITHUB_ENV 'DRV_DIR=driver' }
-          else { throw 'driver\crsed_rw.c 和 driver\blank_test.c 都不在仓库里' }
+          else { throw 'driver\crsed_rw.c 鍜?driver\blank_test.c 閮戒笉鍦ㄤ粨搴撻噷' }
 
       - name: Setup MSVC env
         uses: ilammy/msvc-dev-cmd@v1
@@ -84,40 +80,58 @@ jobs:
           }
           $pkgRoot = Join-Path $env:GITHUB_WORKSPACE 'wdk_pkg'
           if (-not (Test-Path $pkgRoot)) {
-            & $nuget install Microsoft.Windows.WDK.x64 -OutputDirectory $pkgRoot -ExcludeVersion -NonInteractive
+            # 鍜?runner 鑷甫 SDK 瀵归綈锛坵indows-latest 鏄?10.0.26100.0锛夛細
+            # km 澶翠笌 SDK 鐨?shared/um 澶村悓鐗堟湰锛岄伩鍏嶇粨鏋勪綋/瀹忓畾涔変簰鐩告墦鏋躲€?            $ver = '10.0.26100.6584'
+            Write-Host "installing Microsoft.Windows.WDK.x64 $ver ..."
+            & $nuget install Microsoft.Windows.WDK.x64 -Version $ver -OutputDirectory $pkgRoot -ExcludeVersion -NonInteractive
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "pin $ver failed, fallback to latest"
+              Remove-Item $pkgRoot -Recurse -Force -ErrorAction SilentlyContinue
+              & $nuget install Microsoft.Windows.WDK.x64 -OutputDirectory $pkgRoot -ExcludeVersion -NonInteractive
+            }
             if ($LASTEXITCODE -ne 0) { throw "nuget install Microsoft.Windows.WDK.x64 failed ($LASTEXITCODE)" }
           }
 
-          # 定位并写进 GITHUB_ENV，给下一步用
+          # ---- km 澶?----
           $ntddk = Get-ChildItem $pkgRoot -Recurse -Filter 'ntddk.h' -ErrorAction SilentlyContinue |
                    Where-Object { $_.Directory.Name -eq 'km' } | Select-Object -First 1
           if (-not $ntddk) { $ntddk = Get-ChildItem $pkgRoot -Recurse -Filter 'ntddk.h' -ErrorAction SilentlyContinue | Select-Object -First 1 }
-          if (-not $ntddk) { throw "ntddk.h 不在 WDK NuGet 包里" }
+          if (-not $ntddk) { throw "ntddk.h 涓嶅湪 WDK NuGet 鍖呴噷" }
           $kmInc = $ntddk.Directory.FullName
           $incRoot = Split-Path $kmInc -Parent
           $crtInc = Join-Path $kmInc 'crt'
           $shared = Join-Path $incRoot 'shared'
 
+          # ---- ntoskrnl.lib ----
           $ntos = Get-ChildItem $pkgRoot -Recurse -Filter 'ntoskrnl.lib' -ErrorAction SilentlyContinue |
                   Where-Object { $_.FullName -match 'km\\x64' } | Select-Object -First 1
           if (-not $ntos) { $ntos = Get-ChildItem $pkgRoot -Recurse -Filter 'ntoskrnl.lib' -ErrorAction SilentlyContinue | Select-Object -First 1 }
-          if (-not $ntos) { throw "ntoskrnl.lib 不在 WDK NuGet 包里" }
+          if (-not $ntos) { throw "ntoskrnl.lib 涓嶅湪 WDK NuGet 鍖呴噷" }
+          $libDir = $ntos.Directory.FullName
+
+          # ---- 鍐呮牳 buffer-overflow 杩愯搴擄紙memcpy/memset/__chkstk/__security_cookie锛?---
+          $bof = Get-ChildItem $pkgRoot -Recurse -Filter 'BufferOverflow*.lib' -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'km\\x64' } | Sort-Object Name | Select-Object -First 1
 
           Add-Content $env:GITHUB_ENV "WDK_KM_INC=$kmInc"
           Add-Content $env:GITHUB_ENV "WDK_CRT_INC=$crtInc"
           Add-Content $env:GITHUB_ENV "WDK_SHARED_INC=$shared"
-          Add-Content $env:GITHUB_ENV "WDK_LIB_DIR=$($ntos.Directory.FullName)"
+          Add-Content $env:GITHUB_ENV "WDK_LIB_DIR=$libDir"
+          if ($bof) { Add-Content $env:GITHUB_ENV "WDK_BOF_LIB=$($bof.Name)" }
+          else      { Add-Content $env:GITHUB_ENV "WDK_BOF_LIB=" }
 
           Write-Host "kmInc   = $kmInc"
           Write-Host "crtInc  = $crtInc (exists=$(Test-Path $crtInc))"
           Write-Host "shared  = $shared (exists=$(Test-Path $shared))"
-          Write-Host "libDir  = $($ntos.Directory.FullName)"
+          Write-Host "libDir  = $libDir"
           Write-Host "ntddk.h = $($ntddk.FullName)"
+          Write-Host "overflow lib = $(if ($bof) { $bof.FullName } else { '<not found, 渚濊禆婧愮爜鑷韩闆?CRT>' })"
+          if ($bof) { Get-ChildItem $libDir -Filter '*.lib' | Select-Object -ExpandProperty Name }
 
       - name: Build drivers
         shell: pwsh
         run: |
-          # ---- 头文件/库搜索路径：只靠 INCLUDE / LIB 环境变量（不碰命令行引号）----
+          # ---- 澶?搴撴悳绱㈣矾寰勶細鍙潬 INCLUDE / LIB锛堜笉缁忚繃浠讳綍鍛戒护琛屽紩鍙凤級----
           $incList = @()
           if ($env:WDK_KM_INC  -and (Test-Path $env:WDK_KM_INC))  { $incList += $env:WDK_KM_INC }
           if ($env:WDK_CRT_INC -and (Test-Path $env:WDK_CRT_INC)) { $incList += $env:WDK_CRT_INC }
@@ -137,51 +151,67 @@ jobs:
           $env:INCLUDE = (($incList -join ';') + ';' + $env:INCLUDE)
           $env:LIB     = ($env:WDK_LIB_DIR + ';' + $env:LIB)
 
-          Write-Host "INCLUDE = $env:INCLUDE"
-          Write-Host "LIB     = $env:LIB"
-          Write-Host "ntddk.h 可达? $([bool](Get-ChildItem -Path $env:WDK_KM_INC -Filter ntddk.h -ErrorAction SilentlyContinue))"
-
-          # ---- 编译宏：全部是不带引号的直接参数 ----
-          $defs = @(
+          # ---- 缂栬瘧閫夐」璧?CL 鐜鍙橀噺锛歅owerShell 涓嶅弬涓庢媶璇嶏紝涔熷氨娌℃湁寮曞彿琚悆鐨勯棶棰?----
+          # 鏋舵瀯瀹忓湪 .c 閲屼篃鏈変竴浠芥簮鐮佺骇鍏滃簳锛堣 crsed_rw.c 椤堕儴锛夛紝涓よ竟閮戒涪涓嶄簡銆?          $env:CL = @(
+            '/nologo', '/c', '/O2', '/W3', '/utf-8',
+            '/GS-', '/Zl',
             '/D_WIN64', '/D_AMD64_', '/DAMD64',
             '/DNT', '/D_NT',
             '/D_WIN32_WINNT=0x0A00', '/DNTDDI_VERSION=0x0A000000',
             '/DNDEBUG', '/D_UNICODE', '/DUNICODE'
-          )
+          ) -join ' '
+
+          Write-Host "INCLUDE  = $env:INCLUDE"
+          Write-Host "LIB      = $env:LIB"
+          Write-Host "CL       = $env:CL"
+          Write-Host "ntddk.h 鍙揪? $([bool](Get-ChildItem -Path $env:WDK_KM_INC -Filter ntddk.h -ErrorAction SilentlyContinue))"
 
           Push-Location $env:DRV_DIR
           New-Item -ItemType Directory -Force -Path bin\Release | Out-Null
 
           foreach ($src in @('crsed_rw', 'blank_test')) {
-            if (-not (Test-Path "$src.c")) { throw "$src.c 不在 $env:DRV_DIR 里" }
+            if (-not (Test-Path "$src.c")) { throw "$src.c 涓嶅湪 $env:DRV_DIR 閲? }
 
-            $clArgs = @('/nologo', '/c', '/O2', '/GS-', '/Gs9999999', '/Zl') + $defs +
-                      @("$src.c", "/Fo:bin\Release\$src.obj")
             Write-Host "== cl $src =="
-            Write-Host ("cl " + ($clArgs -join ' '))
-            $out = (& cl @clArgs 2>&1 | Out-String)
-            Write-Host $out
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "--- INCLUDE ---"; Write-Host $env:INCLUDE
-              Write-Host "--- cl 版本 ---"
-              (& cl 2>&1 | Select-Object -First 2) | ForEach-Object { Write-Host $_ }
-              throw "cl $src failed ($LASTEXITCODE)"
+            $out = @(& cl "$src.c" "/Fo:bin\Release\$src.obj" 2>&1 | ForEach-Object { "$_" })
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) {
+              # 鎶婄涓€鏉＄湡閿欒椤跺埌 Actions 鎽樿锛屽埆璁╀汉鍐嶇炕鏃ュ織鎵?              $first = $out | Where-Object { $_ -match '(fatal )?error [A-Z]+[0-9]+' } | Select-Object -First 1
+              if (-not $first) { $first = ($out | Select-Object -First 1) }
+              Write-Host "::error::cl $src -> $first"
+              throw "cl $src failed ($code)"
             }
 
-            $linkArgs = @('/nologo', '/DRIVER', '/SUBSYSTEM:NATIVE', '/ENTRY:DriverEntry', '/NODEFAULTLIB',
-                          "/OUT:bin\Release\$src.sys", "bin\Release\$src.obj", 'ntoskrnl.lib')
             Write-Host "== link $src =="
+            $linkArgs = @('/nologo', '/DRIVER', '/MACHINE:X64', '/SUBSYSTEM:NATIVE', '/ENTRY:DriverEntry',
+                          '/NODEFAULTLIB', '/INCREMENTAL:NO', '/OPT:REF', '/OPT:ICF', '/MANIFEST:NO', '/RELEASE',
+                          "/OUT:bin\Release\$src.sys", "bin\Release\$src.obj", 'ntoskrnl.lib')
+            if ($env:WDK_BOF_LIB) { $linkArgs += $env:WDK_BOF_LIB }
             Write-Host ("link " + ($linkArgs -join ' '))
-            $out = (& link @linkArgs 2>&1 | Out-String)
-            Write-Host $out
-            if ($LASTEXITCODE -ne 0) { throw "link $src failed ($LASTEXITCODE)" }
+            $lout = @(& link @linkArgs 2>&1 | ForEach-Object { "$_" })
+            $lcode = $LASTEXITCODE
+            $lout | ForEach-Object { Write-Host $_ }
+            if ($lcode -ne 0) {
+              $first = $lout | Where-Object { $_ -match 'error LNK[0-9]+|fatal error' } | Select-Object -First 1
+              if (-not $first) { $first = ($lout | Select-Object -First 1) }
+              Write-Host "::error::link $src -> $first"
+              throw "link $src failed ($lcode)"
+            }
 
-            $sz = (Get-Item "bin\Release\$src.sys").Length
-            Write-Host "built bin\Release\$src.sys ($sz bytes)"
+            Write-Host "built bin\Release\$src.sys ($((Get-Item "bin\Release\$src.sys").Length) bytes)"
+
+            # 瀵煎叆琛ㄨ嚜妫€锛氱‘璁ゆ病鏈夋紡绗﹀彿 / 娌℃剰澶栦緷璧?CRT銆?            # dumpbin 鏄湰鍦板懡浠わ紝闈為浂閫€鍑轰細姹℃煋 $LASTEXITCODE 璁╂暣姝ュ彉绾?鈥斺€?鐢ㄥ畬绔嬪埢澶嶄綅銆?            try {
+              & dumpbin /nologo /imports "bin\Release\$src.sys" 2>&1 |
+                Select-Object -First 40 | ForEach-Object { Write-Host $_ }
+            } catch {
+              Write-Host "dumpbin skipped: $($_.Exception.Message)"
+            }
+            $LASTEXITCODE = 0
           }
           Pop-Location
 
-          # ---- 收集 ----
+          # ---- 鏀堕泦 ----
           $outDir = Join-Path $env:GITHUB_WORKSPACE 'out'
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           Copy-Item (Join-Path $env:DRV_DIR 'bin\Release\crsed_rw.sys')   (Join-Path $outDir 'crsed_rw_unsigned.sys') -Force
