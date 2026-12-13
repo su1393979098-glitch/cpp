@@ -10,9 +10,11 @@
 namespace crsd {
 namespace {
 
-// CTL_CODE(FILE_DEVICE_UNKNOWN=0x22, 0x801/0x802, METHOD_BUFFERED=0, FILE_ANY_ACCESS=0)
+// CTL_CODE(FILE_DEVICE_UNKNOWN=0x22, 0x801/0x802/0x803, METHOD_BUFFERED=0, FILE_ANY_ACCESS=0)
 constexpr DWORD kIoctlRead  = 0x222004;
 constexpr DWORD kIoctlWrite = 0x222008;
+constexpr DWORD kIoctlPing  = 0x22200C;      // 0x803：只回能力描述，不碰任何进程
+constexpr DWORD kPingMagic  = 0x52445343;    // 'CSDR'
 
 constexpr size_t kHdrSize   = 24;            // { u32 pid; u32 flags; u64 va; u64 size }
 constexpr size_t kMaxXfer   = 1024 * 1024;   // 和驱动里的 RW_MAX_XFER 对齐
@@ -41,6 +43,40 @@ bool OpenDevice() {
     g_dev = CreateFileA(kDevicePath, GENERIC_READ | GENERIC_WRITE,
                         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     return g_dev != INVALID_HANDLE_VALUE;
+}
+
+// 探活：0x803 只回能力描述。旧驱动没有这个 IOCTL，失败不当致命错误。
+bool PingDevice(char* detail, size_t detailSize) {
+    unsigned char out[16] = {};
+    DWORD ret = 0;
+    if (!DeviceIoControl(g_dev, kIoctlPing, nullptr, 0, out, (DWORD)sizeof(out), &ret, nullptr)) return false;
+    if (ret < sizeof(out)) return false;
+
+    DWORD magic = 0, ver = 0, hdr = 0, maxXfer = 0;
+    memcpy(&magic,   out + 0,  4);
+    memcpy(&ver,     out + 4,  4);
+    memcpy(&hdr,     out + 8,  4);
+    memcpy(&maxXfer, out + 12, 4);
+    if (magic != kPingMagic) return false;
+
+    if (detail && detailSize) {
+        _snprintf_s(detail, detailSize, _TRUNCATE, "ver=%lu hdr=%lu maxXfer=%lu", ver, hdr, maxXfer);
+    }
+    return true;
+}
+
+// 打开设备 + 探活，成功即标记 ready
+bool OpenAndProbe() {
+    if (!OpenDevice()) return false;
+    g_ready = true;
+
+    char detail[96] = {};
+    if (PingDevice(detail, sizeof(detail))) {
+        SetErr("crsed 驱动就绪（%s），IOCTL 探活 OK（%s）", kDevicePath, detail);
+    } else {
+        SetErr("crsed 驱动就绪（%s），0x803 探活无响应（旧版驱动/设备名不符，读写 0x801/0x802 不受影响）", kDevicePath);
+    }
+    return true;
 }
 
 // exe 同目录下找 crsed_rw.sys
@@ -123,24 +159,26 @@ Info GetInfo() {
 bool EnsureReady() {
     if (g_ready) return true;
 
-    if (OpenDevice()) {
-        g_ready = true;
-        SetErr("crsed 驱动设备已打开（%s）", kDevicePath);
-        return true;
-    }
+    char firstFail[400] = {};
+    if (OpenAndProbe()) return true;
+    // 保住第一次失败原因：后面 InstallService 会把 g_err 覆盖掉
+    _snprintf_s(firstFail, sizeof(firstFail), _TRUNCATE, "%s", g_err);
 
     if (InstallService()) {
         for (int i = 0; i < 40; ++i) {
-            if (OpenDevice()) {
-                g_ready = true;
-                SetErr("crsed 驱动服务已启动（%s），设备打开", g_serviceName);
+            if (OpenAndProbe()) {
+                SetErr("crsed 驱动服务已启动（%s），设备 \\.\\WinCacheMgr 已打开", g_serviceName);
                 return true;
             }
             Sleep(50);
         }
     }
 
-    SetErr("crsed 驱动不可用：%s（签名没过 / 没开 testsigning / 文件不在 exe 同目录）", g_err);
+    // 注意：不能把 g_err 自己当 %s 参数（缓冲重叠，_vsnprintf_s 会写出垃圾）
+    char lastFail[400] = {};
+    _snprintf_s(lastFail, sizeof(lastFail), _TRUNCATE, "%s", g_err);
+    SetErr("crsed 驱动不可用（签名没过 / 没开 testsigning / 文件不在 exe 同目录）"
+           " —— 安装阶段：%s ｜ 打开阶段：%s", lastFail, firstFail);
     return false;
 }
 
