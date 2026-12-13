@@ -1,66 +1,87 @@
 // ============================================================================
-// crsed_rw.c 鈥斺€?鏈€灏忚鍐欓┍鍔紙WDM锛寈64锛?//
-// 鍙仛涓や欢浜嬶細
-//   IOCTL_RW_READ  : 鎸?pid 璇荤洰鏍囪繘绋嬩竴鍧楄櫄鎷熷唴瀛?//   IOCTL_RW_WRITE : 鎸?pid 鍐欑洰鏍囪繘绋嬩竴鍧楄櫄鎷熷唴瀛?//   IOCTL_RW_PING  : 鎺㈡椿锛堜笉纰颁换浣曡繘绋嬶紝瑁呭畬椹卞姩鍏堢‘璁よ澶囬€氫笉閫氾級
+// crsed_rw.c - minimal read/write driver (WDM, x64)
 //
-// 璁捐涓婂埢鎰忎繚鎸佲€滃共鍑€鈥濓細
-//   路 涓嶆敞鍐屼换浣曞洖璋冦€佷笉 hook 浠讳綍绯荤粺鍑芥暟銆佷笉闅愯棌鑷韩
-//   路 涓嶅仛 CR3 椤佃蛋鏌ワ紙閭ｆ槸鍒汉椹卞姩婕忔礊鐨勭敤娉曪級锛屽彧鍋氭瑙勭殑鎸傝繘绋嬩笂涓嬫枃鎷疯礉
-//   路 鍗曟浼犺緭涓婇檺 1MB锛岄伩鍏嶆妸鍐呮牳姹犲悆鐖?//   路 鎵€鏈夊紓甯哥敤 SEH 鍏滀綇锛屽潖鍦板潃鍙細杩斿洖閿欒鐮侊紝涓嶄細钃濆睆
-//   路 涓嶅紩鐢ㄤ换浣?CRT 绗﹀彿锛堣涓嬮潰 RwCopy 鐨勬敞閲婏級鈥斺€旀墜宸?cl+link 鎵嶇紪寰楀嚭鏉?//
-// 璁惧鍚嶄负浜嗕笉鎾炲凡鐭ヨ澶囩殑鐗瑰緛锛岀敤甯歌缂撳瓨鏈嶅姟鐨勫悕瀛楋紙鍙敤瀹忔敼锛夈€?//
-// 鎺у埗鍙颁晶 mem/crsed_drv.cpp 鐢ㄧ殑鏄?CTL_CODE 涔嬪悗鐨勫畬鏁村€硷細
+// Two IOCTLs do the real work:
+//   IOCTL_RW_READ  : read a block of virtual memory in a target process
+//   IOCTL_RW_WRITE : write a block of virtual memory in a target process
+//   IOCTL_RW_PING  : liveness probe (touches no process; use it right after load)
+//
+// Deliberately boring:
+//   . no callbacks, no hooks, no hiding
+//   . no CR3 page walking - just attach to the process and copy
+//   . 1 MB cap per request so the kernel pool cannot be blown up
+//   . every copy wrapped in SEH: a bad address returns an error, never a bugcheck
+//   . zero CRT symbols (see RwCopy) so a hand-rolled cl+link can build it
+//
+// Console side (mem/crsed_drv.cpp) uses the full CTL_CODE values:
 //   0x801 -> 0x222004    0x802 -> 0x222008    0x803 -> 0x22200C
+//
+// NOTE: keep this file ASCII-only. It is built on a runner whose ANSI code page
+// is not UTF-8; non-ASCII bytes in comments have already bitten us once.
 // ============================================================================
 
-// ---------------------------------------------------------------- 鏋舵瀯瀹忥紙蹇呴』鍏堜簬浠讳綍澶存枃浠讹級
+// ---------------------------------------------------------------- arch macro
 //
-// ntdef.h 閲屾槸 `#if defined(_AMD64_) 鈥?#else #error "No Target Architecture"`銆?// 杩欎釜瀹忓钩鏃剁敱 WDK 鐨?MSBuild 浼狅紱鎵嬪伐 cl 鍙鏈変竴鐜病浼犲埌浣嶏紙rsp / CL 鐜 / 鍙傛暟杞箟锛夛紝
-// 灏辨槸 C1189銆傝繖閲屽湪婧愮爜閲岃嚜宸卞畾锛岀紪璇戝櫒鏈潵灏卞畾涔?_M_AMD64/_M_X64锛屽垽瀹氬彲闈犮€?#if !defined(_AMD64_) && (defined(_M_AMD64) || defined(_M_X64))
+// ntdef.h is:  #if defined(_AMD64_) ... #else #error "No Target Architecture"
+// The WDK's MSBuild passes that macro; a hand-rolled cl invocation can lose it
+// somewhere (response file, CL env var, quoting). Defining it in the source
+// before any include makes C1189 impossible. _M_AMD64 / _M_X64 always exist.
+#if !defined(_AMD64_) && (defined(_M_AMD64) || defined(_M_X64))
 #define _AMD64_ 1
 #endif
 
 #include <ntddk.h>
 
 #if !defined(_AMD64_) && !defined(_M_AMD64) && !defined(_M_X64)
-#error "crsed_rw.c 鍙敮鎸?x64"
+#error "crsed_rw.c is x64 only"
 #endif
 
-// PsLookupProcessByProcessId 鍦ㄩ儴鍒?WDK 澶撮噷鍙粡鐢?ntddk.h 闂存帴鍙銆?// 杩欓噷缁欎竴浠戒笌 WDK 瀹屽叏涓€鑷寸殑澹版槑锛氬ご閲屽凡缁忔湁鐨勮瘽鏄噸澶嶄絾鍚堟硶鐨勫０鏄庯紝
-// 澶撮噷娌℃湁鐨勮瘽姝ｅソ琛ヤ笂锛岄伩鍏?C2065/闅愬紡澹版槑銆?NTKERNELAPI
+// Some WDK header sets only expose this through an indirect include. A matching
+// redundant declaration is legal C and saves a C2065 / implicit declaration.
+NTKERNELAPI
 NTSTATUS
 PsLookupProcessByProcessId(
     _In_ HANDLE ProcessId,
     _Outptr_ PEPROCESS* Process
     );
 
-// ---------------------------------------------------------------- 鍚嶅瓧 / 鎺у埗鐮?#define CRSED_DEVICE_NAME   L"\\Device\\WinCacheMgr"
+// ---------------------------------------------------------------- names/codes
+#define CRSED_DEVICE_NAME   L"\\Device\\WinCacheMgr"
 #define CRSED_SYMLINK_NAME  L"\\DosDevices\\WinCacheMgr"
 
 #define IOCTL_RW_READ   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_RW_WRITE  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_RW_PING   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-#define RW_MAX_XFER     (1024 * 1024)     // 鍗曟鏈€澶?1MB
-#define RW_PING_MAGIC   0x52445343UL      // 'CSDR'锛堝皬绔級
+#define RW_MAX_XFER     (1024 * 1024)
+#define RW_PING_MAGIC   0x52445343UL      // 'CSDR' little endian
 #define RW_PING_VER     1UL
 
 #pragma pack(push, 1)
 typedef struct _RW_HDR {
-    ULONG     pid;      // 鐩爣杩涚▼ id
-    ULONG     flags;    // 淇濈暀
-    ULONGLONG va;       // 鐩爣铏氭嫙鍦板潃
-    ULONGLONG size;     // 瀛楄妭鏁?} RW_HDR;               // 24 瀛楄妭锛屽悗闈㈢揣璺?size 瀛楄妭鐨勬暟鎹?
+    ULONG     pid;      // target process id
+    ULONG     flags;    // reserved
+    ULONGLONG va;       // target virtual address
+    ULONGLONG size;     // byte count
+} RW_HDR;               // 24 bytes, data follows
+
 typedef struct _RW_PING {
-    ULONG magic;        // 鏈熸湜 'CSDR'
+    ULONG magic;        // expect 'CSDR'
     ULONG version;      // RW_PING_VER
-    ULONG hdrSize;      // sizeof(RW_HDR)锛屽拰鐢ㄦ埛鎬佸榻愭鏌ョ敤
-    ULONG maxXfer;      // 鍗曟涓婇檺锛岀敤鎴锋€佸埆瓒?} RW_PING;              // 16 瀛楄妭
+    ULONG hdrSize;      // sizeof(RW_HDR) - user side must agree
+    ULONG maxXfer;      // per-request cap
+} RW_PING;              // 16 bytes
 #pragma pack(pop)
 
-// ---------------------------------------------------------------- 鎷疯礉鍘熻
+// ---------------------------------------------------------------- copy helper
 //
-// 涓嶇敤 RtlCopyMemory / memcpy / memmove / intrin.h锛屼竴涓閮ㄧ鍙烽兘涓嶈锛?//   路 WDK 澶撮噷 RtlCopyMemory 鏄?memcpy 鐨勫畯锛屾墜宸ラ摼鎺?/NODEFAULTLIB 鏃?//     鍙橀暱鎷疯礉浼氬彉鎴?`call memcpy`锛岀鍙蜂竴缂哄氨鏄?LNK2019锛?//   路 __movsb 铏界劧涔熸槸鍐呭缓锛屼絾瑕佸涓€涓?intrin.h 鐨勫彲瑙佹€у亣璁俱€?// volatile 閫愬瓧鑺傚惊鐜細缂栬瘧鍣ㄤ笉浼氭妸瀹冭瘑鍒垚 memcpy 鑰屾敼鍥炲嚱鏁拌皟鐢?// 锛坴olatile 璇箟绂佹杩欑鍙樻崲锛夛紝鍥犳鍙互 100% 纭畾涓嶄骇鐢熶换浣曞簱渚濊禆銆?// 1MB 涓婇檺涓嬭繖涓惊鐜冻澶熷揩锛堟瘡娆?IOCTL 閫氬父鏄嚑鍗佸瓧鑺傚埌鍑?KB锛夈€?//
+// No RtlCopyMemory / memcpy / memmove / intrin.h:
+//   . in the WDK headers RtlCopyMemory is a macro over memcpy, and a hand-rolled
+//     /NODEFAULTLIB link has nothing supplying that symbol -> LNK2019;
+//   . __movsb would need intrin.h;
+//   . a volatile byte loop cannot be folded back into a memcpy call (volatile
+//     forbids the transform), so this has exactly zero library dependencies.
+// 1 MB worst case, typically a few hundred bytes per IOCTL - fast enough.
 static VOID
 RwCopy(
     PVOID       Dst,
@@ -77,7 +98,8 @@ RwCopy(
     }
 }
 
-// ---------------------------------------------------------------- 鎸傝繘绋嬫嫹璐?static NTSTATUS
+// ---------------------------------------------------------------- attach+copy
+static NTSTATUS
 CopyWithProcess(
     _In_ ULONG   Pid,
     _In_ PVOID   TargetVa,
@@ -117,7 +139,7 @@ CopyWithProcess(
     return status;
 }
 
-// ---------------------------------------------------------------- 鍒嗗彂
+// ---------------------------------------------------------------- dispatch
 static NTSTATUS
 HandleIoCtrl(
     _In_ PDEVICE_OBJECT DeviceObject,
@@ -140,10 +162,10 @@ HandleIoCtrl(
     outLen = stack->Parameters.DeviceIoControl.OutputBufferLength;
     buffer = Irp->AssociatedIrp.SystemBuffer;
 
-    // 鍑洪敊璺緞涔熻缁欎釜纭畾鐨?0锛屽埆璁╃敤鎴锋€佹嬁鍒板瀮鍦惧瓧鑺傛暟
+    // always report a deterministic byte count, even on the error paths
     Irp->IoStatus.Information = 0;
 
-    // ---- 鎺㈡椿锛氫笉纰拌繘绋嬶紝鍙洖涓€娈佃兘鍔涙弿杩?----
+    // ---- ping: touches no process, just reports capabilities ----
     if (code == IOCTL_RW_PING) {
         if (buffer != NULL && outLen >= sizeof(RW_PING)) {
             RW_PING* ping = (RW_PING*)buffer;
@@ -168,7 +190,9 @@ HandleIoCtrl(
         goto Done;
     }
 
-    // METHOD_BUFFERED锛氬唴鏍哥紦鍐叉寜 max(inLen,outLen) 鍒嗛厤锛?    // 瀹為檯鍙敤闀垮害鍙栦袱鑰呰緝灏忓€硷紙璇诲啓閮介渶瑕?24 瀛楄妭澶?+ 鏁版嵁锛?    capacity = inLen < outLen ? inLen : outLen;
+    // METHOD_BUFFERED: the system buffer is max(inLen,outLen); the usable length
+    // is the smaller of the two (header + payload must fit in both directions).
+    capacity = inLen < outLen ? inLen : outLen;
 
     {
         RW_HDR* hdr   = (RW_HDR*)buffer;
@@ -230,7 +254,7 @@ DriverUnload(
     }
 }
 
-// ---------------------------------------------------------------- 鍏ュ彛
+// ---------------------------------------------------------------- entry
 NTSTATUS
 DriverEntry(
     _In_ PDRIVER_OBJECT  DriverObject,

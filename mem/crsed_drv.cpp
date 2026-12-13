@@ -13,17 +13,17 @@ namespace {
 // CTL_CODE(FILE_DEVICE_UNKNOWN=0x22, 0x801/0x802/0x803, METHOD_BUFFERED=0, FILE_ANY_ACCESS=0)
 constexpr DWORD kIoctlRead  = 0x222004;
 constexpr DWORD kIoctlWrite = 0x222008;
-constexpr DWORD kIoctlPing  = 0x22200C;      // 0x803锛氬彧鍥炶兘鍔涙弿杩帮紝涓嶇浠讳綍杩涚▼
+constexpr DWORD kIoctlPing  = 0x22200C;      // 0x803：只回能力描述，不碰任何进程
 constexpr DWORD kPingMagic  = 0x52445343;    // 'CSDR'
 
 constexpr size_t kHdrSize   = 24;            // { u32 pid; u32 flags; u64 va; u64 size }
-constexpr size_t kMaxXfer   = 1024 * 1024;   // 鍜岄┍鍔ㄩ噷鐨?RW_MAX_XFER 瀵归綈
+constexpr size_t kMaxXfer   = 1024 * 1024;   // 和驱动里的 RW_MAX_XFER 对齐
 constexpr const char* kDevicePath = "\\\\.\\WinCacheMgr";
 constexpr const char* kSysName    = "crsed_rw.sys";
 
 HANDLE g_dev = INVALID_HANDLE_VALUE;
 bool   g_ready = false;
-char   g_err[400] = "鏈垵濮嬪寲";
+char   g_err[400] = "未初始化";
 char   g_serviceName[64] = { 0 };
 char   g_sysPath[260] = { 0 };
 bool   g_installedByUs = false;
@@ -45,7 +45,8 @@ bool OpenDevice() {
     return g_dev != INVALID_HANDLE_VALUE;
 }
 
-// 鎺㈡椿锛?x803 鍙洖鑳藉姏鎻忚堪銆傛棫椹卞姩娌℃湁杩欎釜 IOCTL锛屽け璐ヤ笉褰撹嚧鍛介敊璇€?bool PingDevice(char* detail, size_t detailSize) {
+// 探活：0x803 只回能力描述。旧驱动没有这个 IOCTL，失败不当致命错误。
+bool PingDevice(char* detail, size_t detailSize) {
     unsigned char out[16] = {};
     DWORD ret = 0;
     if (!DeviceIoControl(g_dev, kIoctlPing, nullptr, 0, out, (DWORD)sizeof(out), &ret, nullptr)) return false;
@@ -64,21 +65,21 @@ bool OpenDevice() {
     return true;
 }
 
-// 鎵撳紑璁惧 + 鎺㈡椿锛屾垚鍔熷嵆鏍囪 ready
+// 打开设备 + 探活，成功即标记 ready
 bool OpenAndProbe() {
     if (!OpenDevice()) return false;
     g_ready = true;
 
     char detail[96] = {};
     if (PingDevice(detail, sizeof(detail))) {
-        SetErr("crsed 椹卞姩灏辩华锛?s锛夛紝IOCTL 鎺㈡椿 OK锛?s锛?, kDevicePath, detail);
+        SetErr("crsed 驱动就绪（%s），IOCTL 探活 OK（%s）", kDevicePath, detail);
     } else {
-        SetErr("crsed 椹卞姩灏辩华锛?s锛夛紝0x803 鎺㈡椿鏃犲搷搴旓紙鏃х増椹卞姩/璁惧鍚嶄笉绗︼紝璇诲啓 0x801/0x802 涓嶅彈褰卞搷锛?, kDevicePath);
+        SetErr("crsed 驱动就绪（%s），0x803 探活无响应（旧版驱动/设备名不符，读写 0x801/0x802 不受影响）", kDevicePath);
     }
     return true;
 }
 
-// exe 鍚岀洰褰曚笅鎵?crsed_rw.sys
+// exe 同目录下找 crsed_rw.sys
 bool FindSysBesideExe() {
     char exePath[MAX_PATH] = {};
     if (!GetModuleFileNameA(nullptr, exePath, MAX_PATH)) return false;
@@ -89,7 +90,7 @@ bool FindSysBesideExe() {
     char cand[MAX_PATH] = {};
     _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s%s", exePath, kSysName);
     if (GetFileAttributesA(cand) == INVALID_FILE_ATTRIBUTES) {
-        // 鍐嶈瘯涓婁竴绾э紙bin\Release\ 璺戠殑鏃跺€欙紝椹卞姩鍙兘鏀惧湪宸ョ▼鏍癸級
+        // 再试上一级（bin\Release\ 跑的时候，驱动可能放在工程根）
         _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s..\\..\\%s", exePath, kSysName);
         if (GetFileAttributesA(cand) == INVALID_FILE_ATTRIBUTES) return false;
     }
@@ -99,7 +100,7 @@ bool FindSysBesideExe() {
 
 bool InstallService() {
     if (!g_sysPath[0] && !FindSysBesideExe()) {
-        SetErr("鎵撲笉寮€璁惧 %s锛屼篃娌″湪 exe 鏃佽竟鎵惧埌 %s", kDevicePath, kSysName);
+        SetErr("打不开设备 %s，也没在 exe 旁边找到 %s", kDevicePath, kSysName);
         return false;
     }
 
@@ -108,7 +109,7 @@ bool InstallService() {
 
     SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
     if (!scm) {
-        SetErr("OpenSCManager 澶辫触锛堜笉鏄鐞嗗憳锛焑rr=%lu锛?, GetLastError());
+        SetErr("OpenSCManager 失败（不是管理员？err=%lu）", GetLastError());
         return false;
     }
 
@@ -122,12 +123,13 @@ bool InstallService() {
         else if (GetLastError() == ERROR_SERVICE_ALREADY_RUNNING) ok = true;
         CloseServiceHandle(svc);
     } else {
-        SetErr("CreateService 澶辫触 (err=%lu)锛岄┍鍔ㄦ枃浠? %s", GetLastError(), g_sysPath);
+        SetErr("CreateService 失败 (err=%lu)，驱动文件: %s", GetLastError(), g_sysPath);
     }
     CloseServiceHandle(scm);
 
     if (!ok) {
-        // 璧蜂笉鏉ュ氨娓呮帀鏈嶅姟锛屽埆鐣欏瀮鍦?        SC_HANDLE scm2 = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CONNECT);
+        // 起不来就清掉服务，别留垃圾
+        SC_HANDLE scm2 = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CONNECT);
         if (scm2) {
             SC_HANDLE s2 = OpenServiceA(scm2, g_serviceName, DELETE);
             if (s2) { DeleteService(s2); CloseServiceHandle(s2); }
@@ -159,23 +161,24 @@ bool EnsureReady() {
 
     char firstFail[400] = {};
     if (OpenAndProbe()) return true;
-    // 淇濅綇绗竴娆″け璐ュ師鍥狅細鍚庨潰 InstallService 浼氭妸 g_err 瑕嗙洊鎺?    _snprintf_s(firstFail, sizeof(firstFail), _TRUNCATE, "%s", g_err);
+    // 保住第一次失败原因：后面 InstallService 会把 g_err 覆盖掉
+    _snprintf_s(firstFail, sizeof(firstFail), _TRUNCATE, "%s", g_err);
 
     if (InstallService()) {
         for (int i = 0; i < 40; ++i) {
             if (OpenAndProbe()) {
-                SetErr("crsed 椹卞姩鏈嶅姟宸插惎鍔紙%s锛夛紝璁惧 \\.\\WinCacheMgr 宸叉墦寮€", g_serviceName);
+                SetErr("crsed 驱动服务已启动（%s），设备 \\.\\WinCacheMgr 已打开", g_serviceName);
                 return true;
             }
             Sleep(50);
         }
     }
 
-    // 娉ㄦ剰锛氫笉鑳芥妸 g_err 鑷繁褰?%s 鍙傛暟锛堢紦鍐查噸鍙狅紝_vsnprintf_s 浼氬啓鍑哄瀮鍦撅級
+    // 注意：不能把 g_err 自己当 %s 参数（缓冲重叠，_vsnprintf_s 会写出垃圾）
     char lastFail[400] = {};
     _snprintf_s(lastFail, sizeof(lastFail), _TRUNCATE, "%s", g_err);
-    SetErr("crsed 椹卞姩涓嶅彲鐢紙绛惧悕娌¤繃 / 娌″紑 testsigning / 鏂囦欢涓嶅湪 exe 鍚岀洰褰曪級"
-           " 鈥斺€?瀹夎闃舵锛?s 锝?鎵撳紑闃舵锛?s", lastFail, firstFail);
+    SetErr("crsed 驱动不可用（签名没过 / 没开 testsigning / 文件不在 exe 同目录）"
+           " —— 安装阶段：%s ｜ 打开阶段：%s", lastFail, firstFail);
     return false;
 }
 
@@ -224,7 +227,9 @@ void Shutdown() {
         CloseHandle(g_dev);
         g_dev = INVALID_HANDLE_VALUE;
     }
-    // 鏈嶅姟鏄垜浠鐨勪篃涓嶄富鍔ㄥ垹 鈥斺€?閭ｆ槸浣犵殑椹卞姩锛屼笅娆¤繕瑕佺敤锛?    // 鎯虫竻鐞嗗氨鎵嬪姩 sc stop/delete锛屾垨鑰呯敤 driver/README.md 閲岀殑鍛戒护銆?    g_ready = false;
+    // 服务是我们装的也不主动删 —— 那是你的驱动，下次还要用；
+    // 想清理就手动 sc stop/delete，或者用 driver/README.md 里的命令。
+    g_ready = false;
 }
 
 } // namespace crsd
