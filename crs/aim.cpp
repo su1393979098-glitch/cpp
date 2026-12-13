@@ -34,6 +34,8 @@ int  g_scrW = 0, g_scrH = 0;
 int  g_selfTeam = -1;
 uint64_t g_frameTick = 0;
 uint64_t g_frameMs = 0;   // 最近一次提交的时间戳
+float    g_camPos[3] = { 0, 0, 0 };
+uint64_t g_camTf = 0;     // 相机实体 transform 的旋转区地址
 
 int KeyVk(int sel) {
     switch (sel) {
@@ -66,6 +68,56 @@ void SendMouseMove(float dx, float dy) {
     in.mi.dy = (LONG)dy;
     in.mi.dwFlags = MOUSEEVENTF_MOVE;
     SendInput(1, &in, sizeof(in));
+}
+
+
+// ---------------------------------------------------------------- 视角锁定
+// 相机实体 transform 的第 3 行 = 前进方向（CE 实测：与本机朝向点积 0.894）
+// 我们只写 3x3 旋转（+0..+36），位置行不碰。
+// 游戏每帧会重写相机，所以必须高频写；实测 2ms 一次能占到 85%。
+bool WriteCameraAim(float tx, float ty, float tz, float maxDeg) {
+    if (!g_camTf) return false;
+    const uint32_t pid = phys::Pid();
+    if (!pid) return false;
+
+    float buf[48] = {};
+    if (!phys::Read(pid, g_camTf, buf, sizeof(buf))) return false;
+
+    const float fw[3] = { buf[6], buf[7], buf[8] };      // 当前第 3 行
+    float d[3] = { tx - g_camPos[0], ty - g_camPos[1], tz - g_camPos[2] };
+    float dl = std::sqrt(d[0]*d[0] + d[1]*d[1] + d[2]*d[2]);
+    if (dl < 0.01f) return false;
+    d[0] /= dl; d[1] /= dl; d[2] /= dl;
+
+    // 每 tick 转角限速：超过上限就往回插值
+    const float curDot = fw[0]*d[0] + fw[1]*d[1] + fw[2]*d[2];
+    float ang = std::acos(curDot < -1.0f ? -1.0f : (curDot > 1.0f ? 1.0f : curDot)) * 57.29578f;
+    if (ang > maxDeg && ang > 0.001f && curDot > -0.999f) {
+        const float t = maxDeg / ang;
+        d[0] = fw[0] + (d[0] - fw[0]) * t;
+        d[1] = fw[1] + (d[1] - fw[1]) * t;
+        d[2] = fw[2] + (d[2] - fw[2]) * t;
+        dl = std::sqrt(d[0]*d[0] + d[1]*d[1] + d[2]*d[2]);
+        if (dl < 0.001f) return false;
+        d[0] /= dl; d[1] /= dl; d[2] /= dl;
+    }
+
+    // 第 2 行 = up（世界 +Y 去掉 f 分量）
+    float u[3] = { 0.0f, 1.0f, 0.0f };
+    const float ud = u[0]*d[0] + u[1]*d[1] + u[2]*d[2];
+    u[0] -= d[0]*ud; u[1] -= d[1]*ud; u[2] -= d[2]*ud;
+    float ul = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]);
+    if (ul < 0.001f) { u[0] = 1.0f; u[1] = 0.0f; u[2] = 0.0f; ul = 1.0f; }
+    u[0] /= ul; u[1] /= ul; u[2] /= ul;
+
+    // 第 1 行 = up × forward
+    float r[3];
+    r[0] = u[1]*d[2] - u[2]*d[1];
+    r[1] = u[2]*d[0] - u[0]*d[2];
+    r[2] = u[0]*d[1] - u[1]*d[0];
+
+    float out[9] = { r[0], r[1], r[2], u[0], u[1], u[2], d[0], d[1], d[2] };
+    return phys::Write(pid, g_camTf, out, sizeof(out));
 }
 
 void SetNote(const char* fmt, ...) {
@@ -106,6 +158,7 @@ void Loop() {
 
         if (!pressed) {
             g_stats.engaged = false;
+            g_stats.camWriting = false;
             accX = accY = 0.0f;
             SetNote("待机（按激活键开始）");
             Sleep(o.intervalMs > 4 ? o.intervalMs : 4);
@@ -155,6 +208,7 @@ void Loop() {
 
         const float cx = sw * 0.5f, cy = sh * 0.5f;
         float bestScore = 1e9f, bx = 0.0f, by = 0.0f, bdist = 0.0f;
+        int   bestIdx   = -1;
         int   hiddenCount = 0;
 
         for (size_t i = 0; i < list.size(); ++i) {
@@ -176,6 +230,7 @@ void Loop() {
             if (score < bestScore) {
                 bestScore = score;
                 bx = tx; by = ty; bdist = c.dist;
+                bestIdx = (int)i;
             }
         }
 
@@ -202,6 +257,20 @@ void Loop() {
             mx *= k; my *= k;
         }
 
+        // 视角锁定模式：直接写相机旋转，不动鼠标
+        if (o.cameraWrite) {
+            const Candidate* tc = &list[bestIdx];
+            if (WriteCameraAim(tc->wx, tc->wy, tc->wz, o.camMaxDeg)) {
+                ++g_stats.camWrites;
+                g_stats.camWriting = true;
+                g_stats.engaged = true;
+                SetNote("视角锁定中（写相机，偏移 %.0f, %.0f）", dx, dy);
+                Sleep(o.intervalMs > 4 ? o.intervalMs : 4);
+                continue;
+            }
+            g_stats.camWriting = false;
+        }
+
         accX += mx;
         accY += my;
         const float sx = (accX >= 0.0f) ? std::floor(accX) : std::ceil(accX);
@@ -225,7 +294,8 @@ void Loop() {
 } // namespace
 
 // ---------------------------------------------------------------- 对外
-void SubmitFrame(const Candidate* list, int n, int screenW, int screenH, int selfTeam) {
+void SubmitFrame(const Candidate* list, int n, int screenW, int screenH, int selfTeam,
+                 const float camPos[3], uint64_t camTfAddr) {
     std::lock_guard<std::mutex> lk(g_mtx);
     g_cands.clear();
     if (list && n > 0) g_cands.assign(list, list + n);
@@ -233,6 +303,8 @@ void SubmitFrame(const Candidate* list, int n, int screenW, int screenH, int sel
     g_scrH = screenH;
     g_selfTeam = selfTeam;
     g_frameMs = GetTickCount64();
+    if (camPos) { g_camPos[0] = camPos[0]; g_camPos[1] = camPos[1]; g_camPos[2] = camPos[2]; }
+    g_camTf = camTfAddr;
     ++g_frameTick;
 }
 

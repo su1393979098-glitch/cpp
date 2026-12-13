@@ -26,6 +26,8 @@ struct Options {
     bool  aimHead      = true;         // true=瞄头 false=瞄胸
     bool  skipTeammates = true;
     bool  onlyVisible   = true;    // 只锁游戏本帧渲染出来的目标（隔墙不瞄）
+    bool  cameraWrite   = false;   // 视角锁定：直接写相机旋转（比鼠标更准）
+    float camMaxDeg     = 12.0f;   // 每 tick 最大转角（度）
     int   intervalMs   = 12;           // 鼠标发送间隔
     bool  drawFov      = true;         // 叠层上画 FOV 圈
     float fovAlpha     = 0.35f;
@@ -43,6 +45,9 @@ struct Stats {
     int   screenW    = 0;
     int   ageMs      = 0;          // 候选数据的年龄（毫秒）
     int   hidden     = 0;          // 因被遮挡（游戏没画）而跳过的目标数
+    bool  camWriting = false;      // 本 tick 是否写了相机
+    int   camWrites  = 0;
+    bool  camFound   = false;      // 是否已定位相机实体
     int   screenH    = 0;
     char  note[160]  = { 0 };
 };
@@ -55,9 +60,11 @@ struct Candidate {
     int   team = 0;
     bool  dead = false;
     bool  visible = true;      // 游戏本帧是否渲染（=没被墙挡住）
+    float wx = 0.0f, wy = 0.0f, wz = 0.0f;   // 瞄准点的世界坐标（写相机用）
 };
 
-void SubmitFrame(const Candidate* list, int n, int screenW, int screenH, int selfTeam);
+void SubmitFrame(const Candidate* list, int n, int screenW, int screenH, int selfTeam,
+                 const float camPos[3], uint64_t camTfAddr);
 bool WantsFrame();               // ESP 用：自瞄开着就强制采集
 
 void Start();

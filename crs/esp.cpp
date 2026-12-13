@@ -177,6 +177,8 @@ struct ArchInfo {
 struct Cache {
     bool     valid = false;
     uint64_t base = 0;
+    uint64_t camTf = 0;        // 相机实体 transform 旋转区地址（写视角用）
+    bool     camFound = false;
     std::vector<ArchInfo> players;
     std::vector<ArchInfo> items;
 };
@@ -186,6 +188,8 @@ Cache g_cache;
 bool BuildCache(uint64_t base) {
     g_cache.players.clear();
     g_cache.items.clear();
+    g_cache.camTf = 0;
+    g_cache.camFound = false;
     g_cache.valid = false;
     g_cache.base = base;
 
@@ -279,6 +283,25 @@ bool BuildCache(uint64_t base) {
             else if (h == H_LOOT_TYPE) ai.lootType = cr;
             else if (h == H_EID && size == 4) { ai.eid = cr; if (c == 0 && stride == 0) eidAtZero = true; }
             else if (h == H_RENDERED && size == 1) ai.rendered = cr;
+
+            // 相机实体：transform 的位置正好等于相机位置（单行、列不多）
+            if (!g_cache.camFound && ai.tf.ok() && ai.tf.size == 48 && count <= 8 && ncol >= 20) {
+                std::vector<unsigned char> tfb((size_t)count * 48);
+                if (ReadBlock(block + (uint64_t)ai.tf.stride * ai.cap, tfb.data(), tfb.size())) {
+                    float cp[3] = { 0, 0, 0 };
+                    ReadBlock(base + RVA_CAMPOS, cp, 12);
+                    for (uint32_t row = 0; row < count; ++row) {
+                        float p[3];
+                        std::memcpy(p, tfb.data() + (size_t)row * 48 + kPosOffset, 12);
+                        if (std::fabs(p[0] - cp[0]) < 0.05f && std::fabs(p[1] - cp[1]) < 0.05f &&
+                            std::fabs(p[2] - cp[2]) < 0.05f) {
+                            g_cache.camTf = block + (uint64_t)ai.tf.stride * ai.cap + (uint64_t)row * 48;
+                            g_cache.camFound = true;
+                            break;
+                        }
+                    }
+                }
+            }
         }
 
         if (ai.tf.ok() && ai.tf.size == 48 && ai.team.ok() && ai.hp.ok()) {
@@ -803,11 +826,12 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         ac.team = r.team;
         ac.dead = b.dead;
         ac.visible = r.seen;
+        ac.wx = r.pos[0]; ac.wy = r.pos[1] + kHeadHeight; ac.wz = r.pos[2];
         aimList.push_back(ac);
     }
 
     aim::SubmitFrame(aimList.empty() ? nullptr : aimList.data(), (int)aimList.size(),
-                     w, h, g_stats.selfTeam);
+                     w, h, g_stats.selfTeam, cam, g_cache.camTf);
 }
 
 void CollectItems(const Mat4& view, const Mat4& proj, int w, int h,

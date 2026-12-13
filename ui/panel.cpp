@@ -743,6 +743,7 @@ void PageAim(crs::Instakill& ik) {
         if (ImGui::Checkbox("显示 FOV 圈", &o.drawFov)) changed = true;
         if (ImGui::Checkbox("跳过队友", &o.skipTeammates)) changed = true;
         if (ImGui::Checkbox("只瞄可见目标（隔墙不瞄）", &o.onlyVisible)) changed = true;
+        if (ImGui::Checkbox("视角锁定（写相机，最准）", &o.cameraWrite)) changed = true;
     }
     panelEnd(p);
 
@@ -757,6 +758,8 @@ void PageAim(crs::Instakill& ik) {
         if (SliderRow("单次最大移动", &o.maxStep, 5.0f, 200.0f, "%.0f px")) changed = true;
         Gap(2);
         if (SliderRow("最大距离", &o.maxDist, 20.0f, 1000.0f, "%.0f 米")) changed = true;
+        Gap(2);
+        if (SliderRow("每步最大转角（视角锁定用）", &o.camMaxDeg, 1.0f, 60.0f, "%.0f 度")) changed = true;
         Gap(6);
         GroupTitle("瞄准部位");
         {
@@ -774,11 +777,11 @@ void PageAim(crs::Instakill& ik) {
     const ImVec2 sp1(sp.x + avail.x, sp.y + 104.0f);
     Card(sp, sp1, st.engaged);
     char b1[220], b2[220];
-    std::snprintf(b1, sizeof(b1), "线程 %s ｜ 激活键 %s ｜ %s ｜ 候选 %d（墙后跳过 %d）｜ 目标 %.0f 米",
+    std::snprintf(b1, sizeof(b1), "线程 %s ｜ 激活键 %s ｜ %s%s ｜ 候选 %d（墙后跳过 %d）｜ 目标 %.0f 米",
                   st.running ? "运行中" : "未启动",
                   st.keyDown ? "按下" : "松开",
                   st.engaged ? "锁定中" : "未锁定",
-                  st.candidates, st.hidden, st.targetDist);
+                  st.camWriting ? "·写相机" : "", st.candidates, st.hidden, st.targetDist);
     std::snprintf(b2, sizeof(b2), "偏移 %.0f, %.0f 像素 ｜ 已发送 %d 次 ｜ 分辨率 %d×%d",
                   st.offsetX, st.offsetY, st.sends, st.screenW, st.screenH);
     if (fSmall) ImGui::PushFont(fSmall);
