@@ -649,7 +649,8 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
             if (!Project(pos[0], pos[1] + kHeadHeight, pos[2], view, proj, w, h, hx, hy)) continue;
 
             const float bh = fy - hy;
-            if (bh < 8.0f || bh > 900.0f) continue;
+            // 上限放到 4000：贴脸时框本来就很高，原来的 900 会让"离得近反而没有框"
+            if (bh < 8.0f || bh > 4000.0f) continue;
             const float bw = bh * 0.5f;
             if (fx < -bw || fx > (float)w + bw) continue;
 
