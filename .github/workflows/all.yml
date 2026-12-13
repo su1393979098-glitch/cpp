@@ -151,42 +151,52 @@ jobs:
           $env:INCLUDE = ($incList -join ';') + ';' + $env:INCLUDE
           $env:LIB     = $libDir + ';' + $env:LIB
 
-          # 同时准备 -I 参数（路径里没有空格，所以不要加内嵌引号）
-          $incArgs = @()
-          foreach ($p in $incList) { $incArgs += "-I$p" }
-
           Write-Host "INCLUDE = $env:INCLUDE"
           Write-Host "LIB     = $env:LIB"
-          Write-Host "incArgs = $($incArgs -join ' ')"
-          Write-Host "ntddk.h in kmInc? $(Test-Path (Join-Path $kmInc 'ntddk.h'))"
+          Write-Host "ntddk.h exists in kmInc : $(Test-Path (Join-Path $kmInc 'ntddk.h'))"
+          Write-Host "kmInc 里 .h 文件数量     : $((Get-ChildItem $kmInc -Filter *.h -File -ErrorAction SilentlyContinue).Count)"
+          Get-ChildItem $kmInc -Filter *.h -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -in 'ntddk.h','ntstrsafe.h','wdm.h' } |
+            Select-Object -ExpandProperty FullName
 
-          # ---- 编译 ----
+          # ---- 写响应文件（彻底绕开参数转义）----
           Push-Location $env:DRV_DIR
           New-Item -ItemType Directory -Force -Path bin\Release | Out-Null
+
+          $rspLines = @(
+            '/nologo','/c','/O2','/GS-','/Gs9999999','/Zl',
+            '/D_WIN64','/DAMD64','/DNDEBUG','/D_UNICODE','/DUNICODE'
+          )
+          foreach ($p in $incList) { $rspLines += ('/I"' + $p + '"') }
+          $rspPath = Join-Path $env:DRV_DIR 'cl_common.rsp'
+          Set-Content -Path $rspPath -Value $rspLines -Encoding ASCII
+          Write-Host "--- $rspPath ---"
+          Get-Content $rspPath | ForEach-Object { Write-Host "  $_" }
+
+          $linkLines = @('/nologo','/DRIVER','/SUBSYSTEM:NATIVE','/ENTRY:DriverEntry','/NODEFAULTLIB')
+          $linkLines += ('/LIBPATH:"' + $libDir + '"')
+          $linkRsp = Join-Path $env:DRV_DIR 'link_common.rsp'
+          Set-Content -Path $linkRsp -Value $linkLines -Encoding ASCII
+          Write-Host "--- $linkRsp ---"
+          Get-Content $linkRsp | ForEach-Object { Write-Host "  $_" }
 
           foreach ($src in @('crsed_rw', 'blank_test')) {
             if (-not (Test-Path "$src.c")) { throw "$src.c 不在 $env:DRV_DIR 里" }
 
-            $clArgs = @('/nologo','/c','/O2','/GS-','/Gs9999999','/Zl',
-                        '/D_WIN64','/DAMD64','/DNDEBUG','/D_UNICODE','/DUNICODE') +
-                      $incArgs +
-                      @("$src.c", "/Fo:bin\Release\$src.obj")
-
             Write-Host "== cl $src =="
-            Write-Host ("cl " + ($clArgs -join ' '))
-            & cl @clArgs
+            & cl "@$rspPath" "$src.c" "/Fo:bin\Release\$src.obj"
             if ($LASTEXITCODE -ne 0) {
-              Write-Host "--- INCLUDE ---"; Write-Host $env:INCLUDE
-              Write-Host "--- kmInc 里有没有 ntddk.h ---"
-              Get-ChildItem $kmInc -Filter 'ntddk.h' -ErrorAction SilentlyContinue | Select-Object FullName
+              Write-Host "--- 失败诊断 ---"
+              Write-Host "cwd: $(Get-Location)"
+              Write-Host "ntddk.h: $(Test-Path (Join-Path $kmInc 'ntddk.h'))"
+              Write-Host "尝试绝对路径包含:"
+              & cl /nologo /c "/I$kmInc" "$src.c" "/Fo:bin\Release\probe.obj"
+              Write-Host "probe exit=$LASTEXITCODE"
               throw "cl $src failed ($LASTEXITCODE)"
             }
 
-            $linkArgs = @('/nologo','/DRIVER','/SUBSYSTEM:NATIVE','/ENTRY:DriverEntry','/NODEFAULTLIB',
-                          "/LIBPATH:$libDir", "/OUT:bin\Release\$src.sys",
-                          "bin\Release\$src.obj", 'ntoskrnl.lib')
-            Write-Host ("link " + ($linkArgs -join ' '))
-            & link @linkArgs
+            Write-Host "== link $src =="
+            & link "@$linkRsp" "/OUT:bin\Release\$src.sys" "bin\Release\$src.obj" ntoskrnl.lib
             if ($LASTEXITCODE -ne 0) { throw "link $src failed ($LASTEXITCODE)" }
             Write-Host "built bin\Release\$src.sys ($((Get-Item "bin\Release\$src.sys").Length) bytes)"
           }
