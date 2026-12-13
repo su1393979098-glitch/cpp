@@ -240,14 +240,23 @@ static void LoadFonts(float dpi) {
         "C:\\Windows\\Fonts\\simsun.ttc",
     };
 
-    const ImWchar* ranges = io.Fonts->GetGlyphRangesChineseSimplifiedCommon();
+    // 组件名：ChineseSimplifiedCommon 少了"帧/瞄"等 UI 用字，会渲染成 '?'。
+    // 这里把自己 UI 里实际出现的汉字全部加进字形范围，图集仍然很小。
+    static const char* kUiChars = u8"一三上下不与且两个中为主之乎也了事亡亮人仍从他代令以们件份伍优会传伤似但位低住体何余依侧保倍倒候值偏做停像先光免兜入全共关其内再写决冷净准几出击函分切列则初删别到制前力功加务动助包化匹区半单卡印即卸压原去参友反发变叠口只可台右号吊同名后向否启告员命和品响哪噪囊回图圆圈在地圾坐垂垃基堆声备复外多大失头套始子字存它安宋完官定实客害容寸对导射小尝就尸尺尾局层屏展工左己已布带帧常干平并序应底度座建开式引张弹强当录影往径很得循微必志快忽态性总恢意感慢戏成我或截户所手才打扩扫找把抖护报拒拟挂按挡捕换授掉排接控推描擎收改放效敌散数整文新方无日早时明易映是显景更最有服未本杀权束条来松板构枪染标栏核框械检模次止正步死残段每求没注活流测淡清渐渲游源滑激点热然片版物状独率环现理生用由画界留略痕的目直看真着瞄瞬知码破础确示离秒移程空窗立端等策签算管箱米类系素紫红级纯线组经结绘给统绪绿缓缺置老而耗背胶胸能自致舒航般色若荐药获菜蓝蔽藏血行补表衬被装要见视角计认让记论设试话请读调败贴资赖走超越跑距路跳身轨轮软载辅辨边过运近还这进远连迹退送选透通速道遮部都配释里重量钮链销锁键闭问间队阻附限除随隐雅零需非面页顶项须题颜驱高黑默鼠";
+    static ImVector<ImWchar> ranges;
+    static ImFontGlyphRangesBuilder builder;
+    builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+    builder.AddText(kUiChars);
+    builder.BuildRanges(&ranges);
+    const ImWchar* rangesPtr = ranges.Data;
+
     const float sizes[3] = { 13.0f * k, 15.0f * k, 20.0f * k };   // 小 / 正文 / 标题
 
     for (int i = 0; i < 5; ++i) {
         if (GetFileAttributesA(candidates[i]) == INVALID_FILE_ATTRIBUTES) continue;
-        ui::fSmall = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[0], &cfg, ranges);
-        ui::fBody  = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[1], &cfg, ranges);
-        ui::fTitle = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[2], &cfg, ranges);
+        ui::fSmall = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[0], &cfg, rangesPtr);
+        ui::fBody  = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[1], &cfg, rangesPtr);
+        ui::fTitle = io.Fonts->AddFontFromFileTTF(candidates[i], sizes[2], &cfg, rangesPtr);
         break;
     }
     if (!ui::fBody) {

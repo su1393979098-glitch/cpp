@@ -207,7 +207,7 @@ bool BuildCache(uint64_t base) {
     for (int a = 0; a <= kMaxArch; ++a) {
         uint32_t v = 0;
         std::memcpy(&v, offs.data() + (size_t)a * 4, 4);
-        if (v > maxAdo && v < 0xFFFFFF00u) maxAdo = v;
+        if (v > maxAdo && v <= 300000u) maxAdo = v;
     }
     if (maxAdo == 0) return false;
     const uint32_t adoSpan = (maxAdo < kAdoCap) ? maxAdo : kAdoCap;

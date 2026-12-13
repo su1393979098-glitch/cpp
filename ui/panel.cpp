@@ -363,7 +363,7 @@ void PageEsp(crs::Instakill& ik) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float colW = (avail.x - kGap) * 0.5f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float panelH = 300.0f;
+    const float panelH = 372.0f;
 
     auto panel = [&](ImVec2 p0, const char* title) {
         const ImVec2 p1(p0.x + colW, p0.y + panelH);
@@ -414,7 +414,7 @@ void PageEsp(crs::Instakill& ik) {
     if (ImGui::Checkbox("文字底衬", &o.labelBg)) changed = true;
     if (ImGui::Checkbox("叠层自检（不读内存）", &o.preview)) changed = true;
     Gap(6);
-    if (Button("导出结构（esp-struct.txt）", ImVec2(colW - 40.0f, 30.0f), false)) {
+    if (Button("导出结构（esp-struct.txt）", ImVec2(colW - 44.0f, 30.0f), false)) {
         const bool ok = esp::DumpStructure("esp-struct.txt");
         ik.Log(ok ? "结构已导出：程序同目录 esp-struct.txt" : "结构导出失败（未附加？）");
     }
@@ -445,7 +445,7 @@ void PageFunc(crs::Instakill& ik) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float colW = (avail.x - kGap) * 0.5f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float panelH = 330.0f;
+    const float panelH = 380.0f;
 
     // ---- 左：一击必杀 ----
     const ImVec2 l1(p.x + colW, p.y + panelH);
@@ -559,7 +559,7 @@ void PageSettings(crs::Instakill& ik) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float leftW = (avail.x - kGap) * 0.56f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float panelH = 336.0f;
+    const float panelH = 380.0f;
 
     // ---- 驱动管理 ----
     const crsd::Status cs = crsd::QueryStatus();
@@ -687,7 +687,7 @@ void PageAim(crs::Instakill& ik) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float colW = (avail.x - kGap) * 0.5f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float panelH = 330.0f;
+    const float panelH = 380.0f;
 
     auto panel = [&](ImVec2 p0, const char* title) {
         const ImVec2 p1(p0.x + colW, p0.y + panelH);
