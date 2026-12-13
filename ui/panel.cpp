@@ -2,6 +2,7 @@
 
 #include "../crs/instakill.h"
 #include "../crs/offsets.h"
+#include "../crs/esp.h"
 #include "../mem/gdrv.h"
 #include "../mem/phys_mem.h"
 #include "../ui_theme.h"
@@ -262,6 +263,60 @@ void DrawPanel(crs::Instakill& ik) {
             else ImGui::TextUnformatted("-");
         }
         ImGui::EndTable();
+    }
+
+    // ---------------- ESP（人物 / 物品） ----------------
+    SectionTitle("ESP（人物 / 物品）");
+    {
+        esp::Options o = esp::GetOptions();
+        bool changed = false;
+
+        if (ImGui::Checkbox("总开关  (F8)", &o.enabled)) changed = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("人物", &o.players)) changed = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("物品", &o.items)) changed = true;
+
+        if (ImGui::Checkbox("画框", &o.showBoxes)) changed = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("血条", &o.showHealth)) changed = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("距离", &o.showDistance)) changed = true;
+
+        if (ImGui::Checkbox("跳过尸体", &o.skipDead)) changed = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("只画地面物品", &o.itemsOnGround)) changed = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("显示队友", &o.drawTeammates)) changed = true;
+
+        if (ImGui::Checkbox("叠层自检（不读内存，只画 3 个假框）", &o.preview)) changed = true;
+
+        ImGui::SetNextItemWidth(280);
+        if (ImGui::SliderFloat("人物最远距离", &o.maxPlayerDist, 10.0f, 1000.0f, "%.0f m")) changed = true;
+        ImGui::SetNextItemWidth(280);
+        if (ImGui::SliderFloat("物品最远距离", &o.maxItemDist, 10.0f, 500.0f, "%.0f m")) changed = true;
+
+        if (changed) esp::SetOptions(o);
+
+        const esp::Stats s = esp::GetStats();
+        char buf[160];
+
+        Row("叠层窗口", s.overlayReady ? "就绪" : "未启动",
+            s.overlayReady ? Theme::Success : Theme::Warning);
+
+        std::snprintf(buf, sizeof(buf), "人物 %d 个 / 物品 %d 个", s.drawnPlayers, s.drawnItems);
+        Row("已画", buf, Theme::Text);
+
+        std::snprintf(buf, sizeof(buf), "人物 arch %d / 物品 arch %d", s.archPlayers, s.archItems);
+        Row("archetype", buf, Theme::TextDim);
+
+        std::snprintf(buf, sizeof(buf), "%d（自己队伍 %d）", s.entsPlayers, s.selfTeam);
+        Row("人物实体", buf, Theme::TextDim);
+
+        std::snprintf(buf, sizeof(buf), "%.0f", s.fps);
+        Row("帧率", buf, Theme::TextDim);
+
+        Row("说明", s.note[0] ? s.note : "（未运行）", Theme::TextDim);
     }
 
     // ---------------- 日志 ----------------

@@ -1,0 +1,64 @@
+// ============================================================================
+// esp.h — 叠层 ESP（人物 + 物品）
+//
+// 独立顶层透明窗口盖在游戏客户区上，自己一条线程；读内存全部走 phys::（crsed 驱动）。
+// 不放 hook、不注入、不改游戏代码。
+//
+// 数据来源（docs/00、docs/39 已验证的锚点，stamp 0x69EF62FE）：
+//   view  = base + 0x4B4E5A0 (4x4 float, 行向量)
+//   proj  = base + 0x4B4E5E0 (4x4 float)
+//   camPos= base + 0x4B4E620 (3 float)
+//   实体识别靠组件哈希：transform 0x54CB7EBB / team 0xCA2C21CA / hp 0xFD66F24F
+//   物品识别：eid@col0 + transform + item__isOnGround（名字在 item__name，24B inline 字符串）
+// ============================================================================
+#pragma once
+
+#include <cstdint>
+
+namespace esp {
+
+// 叠层自检：不读游戏内存，只画几个假框，用来确认窗口/绘制链路正常
+struct Options {
+    bool  enabled       = true;
+    bool  players       = true;
+    bool  items         = true;
+    bool  showBoxes     = true;
+    bool  showHealth    = true;
+    bool  showDistance  = true;
+    bool  showItemName  = true;
+    bool  skipDead      = true;
+    bool  itemsOnGround = true;    // 只画掉在地上的
+    bool  itemsVisible  = true;    // item__visible != 0
+    bool  drawTeammates = true;
+    float maxPlayerDist = 400.0f;
+    float maxItemDist   = 150.0f;
+    bool  preview       = false;   // 自检模式
+};
+
+struct Stats {
+    bool  overlayReady = false;
+    bool  attached     = false;
+    int   archPlayers  = 0;
+    int   archItems    = 0;
+    int   entsPlayers  = 0;
+    int   drawnPlayers = 0;
+    int   drawnItems   = 0;
+    int   selfTeam     = -1;
+    float camX = 0.0f, camY = 0.0f, camZ = 0.0f;
+    float fps  = 0.0f;
+    char  note[192] = { 0 };
+};
+
+void Start();                 // 起线程 + 建叠层窗口（幂等）
+void Stop();                  // 停线程 + 销毁窗口
+bool Running();
+
+void    Toggle();
+void    SetEnabled(bool on);
+bool    Enabled();
+void    SetOptions(const Options& o);
+const Options& GetOptions();
+
+Stats GetStats();
+
+} // namespace esp

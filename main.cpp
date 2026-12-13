@@ -20,6 +20,7 @@
 
 #include "crs/instakill.h"
 #include "crs/offsets.h"
+#include "crs/esp.h"
 #include "mem/gdrv.h"
 #include "mem/phys_mem.h"
 #include "ui/panel.h"
@@ -104,6 +105,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             if (wParam == 1) g_ik->Toggle();
             else if (wParam == 2) g_ik->ForceScan();
             else if (wParam == 3) g_ik->DumpReport();
+            else if (wParam == 4) esp::Toggle();          // F8：ESP 总开关
         }
         return 0;
 
@@ -248,6 +250,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     RegisterHotKey(hwnd, 1, MOD_NOREPEAT, VK_F7);
     RegisterHotKey(hwnd, 2, MOD_NOREPEAT, VK_F5);
     RegisterHotKey(hwnd, 3, MOD_NOREPEAT, VK_F9);
+    RegisterHotKey(hwnd, 4, MOD_NOREPEAT, VK_F8);      // ESP 总开关
+
+    // ESP：独立叠层窗口 + 自己的线程（读内存仍走 phys::）
+    esp::Start();
 
     // ---------------- 主循环 ----------------
     const ImVec4 clearColor = ImGui::ColorConvertU32ToFloat4(Theme::PrimaryBg);
@@ -299,9 +305,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     gdrv::Shutdown();   // 释放页映射缓存；若服务是我们装的会一并删掉
 
+    esp::Stop();        // 关叠层窗口 + 等 ESP 线程退出
+
     UnregisterHotKey(hwnd, 1);
     UnregisterHotKey(hwnd, 2);
     UnregisterHotKey(hwnd, 3);
+    UnregisterHotKey(hwnd, 4);
 
     g_ik = nullptr;
 

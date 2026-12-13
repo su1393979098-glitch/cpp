@@ -1,0 +1,825 @@
+// ============================================================================
+// esp.cpp — 叠层 ESP（人物 + 物品）
+//
+// 结构：
+//   1. 一条自己的线程：拉实体 → 世界转屏幕 → 画到 32 位 DIB → UpdateLayeredWindow
+//   2. 叠层窗口：WS_EX_LAYERED|TRANSPARENT|TOOLWINDOW|NOACTIVATE|TOPMOST，盖在游戏客户区
+//   3. 读内存只走 phys::（crsed 驱动），不注入、不 hook、不改游戏代码
+//
+// 已验证锚点（docs/00、docs/11、docs/39，客户端 stamp 0x69EF62FE）：
+//   列基址 = block + stride * capacity   （capacity = 1<<capBits，不是 count）
+//   行数据 = 列基址 + row * size
+//   组件哈希 = u32[hashesT + compIdx*4]，FNV-1（先乘后异或）：已验证 7/7 命中
+// 投影约定：world * view * proj（行向量），不减相机参考点（实测 view(eye)≈0）。
+// ============================================================================
+
+#include "esp.h"
+
+#include "../mem/phys_mem.h"
+
+#include <windows.h>
+#include <gdiplus.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace Gdiplus;
+
+namespace esp {
+namespace {
+
+// ---------------------------------------------------------------- 锚点 / 哈希
+constexpr uint64_t RVA_EM       = 0x4BD65D8;
+constexpr uint64_t RVA_VIEW     = 0x4B4E5A0;
+constexpr uint64_t RVA_PROJ     = 0x4B4E5E0;
+constexpr uint64_t RVA_CAMPOS   = 0x4B4E620;
+
+constexpr uint32_t H_TRANSFORM  = 0x54CB7EBB;
+constexpr uint32_t H_TEAM       = 0xCA2C21CA;
+constexpr uint32_t H_HP         = 0xFD66F24F;
+constexpr uint32_t H_MAXHP      = 0x0F84FD4B;
+constexpr uint32_t H_ALIVE      = 0x34CA26FC;
+constexpr uint32_t H_EID        = 0x26930741;
+constexpr uint32_t H_ITEM_NAME  = 0x1591D65F;
+constexpr uint32_t H_GUN_LOC    = 0xFB37DC46;
+constexpr uint32_t H_ON_GROUND  = 0xC6475D2C;
+constexpr uint32_t H_VISIBLE    = 0x7037F600;
+constexpr uint32_t H_LOOTED     = 0x0B6D1F77;
+
+constexpr int      kMaxArch     = 1400;
+constexpr int      kMaxAdo      = 16384;
+constexpr int      kMaxComps    = 32768;
+constexpr uint32_t kPosOffset   = 0x24;    // TMatrix 4x3：position 在 +36
+constexpr float    kHeadHeight  = 1.75f;   // 脚 → 头
+constexpr int      kMaxItems    = 256;
+
+const char* kExe = "cuisine_royale.exe";
+
+// ---------------------------------------------------------------- 全局状态（先定义，后面到处用）
+std::mutex        g_optMx;
+Options           g_opt;
+Stats             g_stats;
+std::atomic<bool> g_run{ false };
+std::atomic<bool> g_stop{ false };
+std::thread       g_thread;
+
+inline bool OptEnabled()     { return g_opt.enabled; }
+inline bool OptShowBoxes()   { return g_opt.showBoxes; }
+inline bool OptShowHealth()  { return g_opt.showHealth; }
+inline bool OptShowDist()    { return g_opt.showDistance; }
+
+void SetNote(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(g_stats.note, sizeof(g_stats.note), _TRUNCATE, fmt, ap);
+    va_end(ap);
+}
+
+// ---------------------------------------------------------------- 读内存
+bool ReadBlock(uint64_t a, void* dst, size_t n) {
+    if (!a || !dst || !n || n > (1u << 20)) return false;
+    return phys::Read(a, dst, n);
+}
+
+// 24 字节 inline 字符串（SSO）：buf[23] < 0 时前 8 字节是堆指针
+std::string ReadEcsString(uint64_t addr) {
+    unsigned char buf[24] = {};
+    if (!ReadBlock(addr, buf, sizeof(buf))) return std::string();
+
+    const signed char sso = (signed char)buf[23];
+    if (sso < 0) {
+        uint64_t heap = 0;
+        std::memcpy(&heap, buf, 8);
+        if (heap < 0x10000ULL) return std::string();
+
+        char tmp[96] = {};
+        size_t got = 0;
+        bool ok = false;
+        const size_t tries[3] = { 64, 32, 16 };
+        for (int i = 0; i < 3; ++i) {
+            if (ReadBlock(heap, tmp, tries[i])) { tmp[tries[i]] = 0; got = tries[i]; ok = true; break; }
+        }
+        if (!ok) return std::string();
+        size_t len = 0;
+        while (len < got && tmp[len]) ++len;
+        return std::string(tmp, len);
+    }
+
+    size_t len = 0;
+    while (len < 23 && buf[len]) ++len;
+    for (size_t i = 0; i < len; ++i) {
+        if (buf[i] < 0x20 || buf[i] >= 0x7F) return std::string();
+    }
+    return std::string((const char*)buf, len);
+}
+
+// ---------------------------------------------------------------- 列 / archetype 缓存
+struct ColRef {
+    int      col    = -1;
+    uint32_t stride = 0;
+    uint32_t size   = 0;
+    bool     ok() const { return col >= 0; }
+};
+
+struct ArchInfo {
+    int      arch = 0;
+    uint64_t block = 0;
+    uint32_t count = 0;
+    uint32_t cap = 0;
+    bool     isPlayer = false;
+    ColRef   tf, team, hp, maxHp, alive;               // 人物
+    ColRef   name, gunLoc, onGround, visible, looted;   // 物品
+};
+
+struct Cache {
+    bool     valid = false;
+    uint64_t base = 0;
+    std::vector<ArchInfo> players;
+    std::vector<ArchInfo> items;
+};
+
+Cache g_cache;
+
+bool BuildCache(uint64_t base) {
+    g_cache.players.clear();
+    g_cache.items.clear();
+    g_cache.valid = false;
+    g_cache.base = base;
+
+    const uint64_t em = base + RVA_EM;
+
+    uint64_t archDesc = 0, archOff = 0, compIdxT = 0, strideT = 0, sizeT = 0, hashesT = 0;
+    uint32_t numComps = 0;
+    if (!ReadBlock(em + 0x178, &archDesc, 8) || !ReadBlock(em + 0x180, &archOff, 8) ||
+        !ReadBlock(em + 0x200, &compIdxT, 8) || !ReadBlock(em + 0x208, &strideT, 8) ||
+        !ReadBlock(em + 0x210, &sizeT, 8)    || !ReadBlock(em + 0x2F8, &hashesT, 8) ||
+        !ReadBlock(em + 0x320, &numComps, 4)) {
+        return false;
+    }
+    if (!archDesc || !archOff || !compIdxT || !strideT || !sizeT || !hashesT) return false;
+    if (numComps == 0 || numComps > 60000) return false;
+
+    std::vector<unsigned char> desc((size_t)kMaxArch * 32);
+    std::vector<unsigned char> offs((size_t)(kMaxArch + 1) * 4);
+    if (!ReadBlock(archDesc, desc.data(), desc.size())) return false;
+    if (!ReadBlock(archOff, offs.data(), offs.size())) return false;
+
+    uint32_t maxAdo = 0;
+    for (int a = 0; a <= kMaxArch; ++a) {
+        uint32_t v = 0;
+        std::memcpy(&v, offs.data() + (size_t)a * 4, 4);
+        if (v > maxAdo && v < 0xFFFFFF00u) maxAdo = v;
+    }
+    if (maxAdo == 0) return false;
+    const uint32_t adoSpan = (maxAdo < (uint32_t)kMaxAdo) ? maxAdo : (uint32_t)kMaxAdo;
+
+    std::vector<unsigned char> ci((size_t)adoSpan * 2), st((size_t)adoSpan * 2), sz((size_t)adoSpan * 2);
+    if (!ReadBlock(compIdxT, ci.data(), ci.size())) return false;
+    if (!ReadBlock(strideT,  st.data(), st.size())) return false;
+    if (!ReadBlock(sizeT,    sz.data(), sz.size())) return false;
+
+    const uint32_t compSpan = (numComps < (uint32_t)kMaxComps) ? numComps : (uint32_t)kMaxComps;
+    std::vector<uint32_t> hashes(compSpan);
+    if (!ReadBlock(hashesT, hashes.data(), (size_t)compSpan * 4)) return false;
+
+    for (int arch = 0; arch < kMaxArch; ++arch) {
+        uint64_t block = 0;
+        uint32_t count = 0, capBits = 0;
+        std::memcpy(&block, desc.data() + (size_t)arch * 32, 8);
+        std::memcpy(&count, desc.data() + (size_t)arch * 32 + 8, 4);
+        std::memcpy(&capBits, desc.data() + (size_t)arch * 32 + 12, 4);
+
+        if (block < 0x1000000000ULL || block > 0x7FFF00000000ULL) continue;
+        if (count == 0 || count > 256 || capBits > 20) continue;
+
+        uint32_t ado = 0, adoNext = 0;
+        std::memcpy(&ado, offs.data() + (size_t)arch * 4, 4);
+        std::memcpy(&adoNext, offs.data() + (size_t)arch * 4 + 4, 4);
+        if (adoNext <= ado) continue;
+        const int ncol = (int)(adoNext - ado);
+        if (ncol <= 1 || ncol > 4000) continue;
+
+        ArchInfo ai;
+        ai.arch = arch;
+        ai.block = block;
+        ai.count = count;
+        ai.cap = 1u << capBits;
+
+        bool eidAtZero = false;
+        for (int c = 0; c < ncol; ++c) {
+            const uint32_t idx = ado + (uint32_t)c;
+            if (idx >= adoSpan) continue;
+
+            uint16_t compIdx = 0, stride = 0, size = 0;
+            std::memcpy(&compIdx, ci.data() + (size_t)idx * 2, 2);
+            std::memcpy(&stride,  st.data() + (size_t)idx * 2, 2);
+            std::memcpy(&size,    sz.data() + (size_t)idx * 2, 2);
+            if (compIdx >= compSpan) continue;
+
+            ColRef cr;
+            cr.col = c; cr.stride = stride; cr.size = size;
+            const uint32_t h = hashes[compIdx];
+
+            if (h == H_TRANSFORM)      ai.tf = cr;
+            else if (h == H_TEAM)      ai.team = cr;
+            else if (h == H_HP)        ai.hp = cr;
+            else if (h == H_MAXHP)     ai.maxHp = cr;
+            else if (h == H_ALIVE)     ai.alive = cr;
+            else if (h == H_ITEM_NAME) ai.name = cr;
+            else if (h == H_GUN_LOC)   ai.gunLoc = cr;
+            else if (h == H_ON_GROUND) ai.onGround = cr;
+            else if (h == H_VISIBLE)   ai.visible = cr;
+            else if (h == H_LOOTED)    ai.looted = cr;
+            else if (h == H_EID && c == 0 && stride == 0 && size == 4) eidAtZero = true;
+        }
+
+        if (ai.tf.ok() && ai.tf.size == 48 && ai.team.ok() && ai.hp.ok()) {
+            ai.isPlayer = true;
+            g_cache.players.push_back(ai);
+        } else if (ai.tf.ok() && ai.tf.size == 48 && eidAtZero && ai.onGround.ok()) {
+            ai.isItem = true;
+            g_cache.items.push_back(ai);
+        }
+    }
+
+    g_cache.valid = true;
+    return true;
+}
+
+// ---------------------------------------------------------------- 投影
+struct Mat4 { float m[16] = { 0 }; };
+
+bool Project(float x, float y, float z, const Mat4& v, const Mat4& p,
+             int w, int h, float& sx, float& sy) {
+    const float vx = x * v.m[0] + y * v.m[4] + z * v.m[8]  + v.m[12];
+    const float vy = x * v.m[1] + y * v.m[5] + z * v.m[9]  + v.m[13];
+    const float vz = x * v.m[2] + y * v.m[6] + z * v.m[10] + v.m[14];
+    const float vw = x * v.m[3] + y * v.m[7] + z * v.m[11] + v.m[15];
+    if (!(vw > 0.01f)) return false;
+
+    const float cx = vx * p.m[0] + vy * p.m[4] + vz * p.m[8]  + vw * p.m[12];
+    const float cy = vx * p.m[1] + vy * p.m[5] + vz * p.m[9]  + vw * p.m[13];
+    const float cw = vx * p.m[3] + vy * p.m[7] + vz * p.m[11] + vw * p.m[15];
+    if (!(cw > 0.01f)) return false;
+
+    sx = (cx / cw * 0.5f + 0.5f) * (float)w;
+    sy = (1.0f - (cy / cw * 0.5f + 0.5f)) * (float)h;
+    return sx == sx && sy == sy;   // NaN 检查
+}
+
+// ---------------------------------------------------------------- 叠层窗口
+struct Overlay {
+    HWND        hwnd = nullptr;
+    HDC         memDC = nullptr;
+    HBITMAP     dib = nullptr;
+    HGDIOBJ     oldBmp = nullptr;
+    void*       bits = nullptr;
+    int         w = 0, h = 0;
+    Bitmap*     bmp = nullptr;
+    Graphics*   gfx = nullptr;
+    ULONG_PTR   gdiToken = 0;
+    bool        gdiReady = false;
+
+    FontFamily* family = nullptr;
+    Font*       font = nullptr;
+    Pen*        penMate = nullptr;
+    Pen*        penEnemy = nullptr;
+    Pen*        penDead = nullptr;
+    Pen*        penItem = nullptr;
+    SolidBrush* brushText = nullptr;
+    SolidBrush* brushHpBack = nullptr;
+    SolidBrush* brushHpFill = nullptr;
+};
+
+Overlay g_ov;
+
+LRESULT CALLBACK OverlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    return DefWindowProcW(h, m, w, l);
+}
+
+bool OverlayCreate() {
+    GdiplusStartupInput in;
+    if (GdiplusStartup(&g_ov.gdiToken, &in, nullptr) != Ok) return false;
+    g_ov.gdiReady = true;
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = OverlayProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"CrsedEspOverlay";
+    RegisterClassExW(&wc);   // 已注册会失败，忽略
+
+    g_ov.hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+        L"CrsedEspOverlay", L"", WS_POPUP, 0, 0, 1, 1,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    if (!g_ov.hwnd) return false;
+
+    ShowWindow(g_ov.hwnd, SW_SHOWNOACTIVATE);
+
+    g_ov.penMate     = new Pen(Color(235, 90, 235, 120), 1.8f);
+    g_ov.penEnemy    = new Pen(Color(235, 255, 80, 80), 1.8f);
+    g_ov.penDead     = new Pen(Color(190, 170, 170, 170), 1.2f);
+    g_ov.penItem     = new Pen(Color(210, 255, 205, 60), 1.4f);
+    g_ov.brushText   = new SolidBrush(Color(255, 235, 235, 235));
+    g_ov.brushHpBack = new SolidBrush(Color(150, 0, 0, 0));
+    g_ov.brushHpFill = new SolidBrush(Color(255, 220, 45, 45));
+
+    g_ov.family = new FontFamily(L"Consolas");
+    if (!g_ov.family->IsAvailable()) {
+        delete g_ov.family;
+        g_ov.family = new FontFamily(L"Arial");
+    }
+    g_ov.font = new Font(g_ov.family, 12.0f, FontStyleBold, UnitPixel);
+
+    return true;
+}
+
+void OverlayDestroy() {
+    delete g_ov.font;        g_ov.font = nullptr;
+    delete g_ov.family;      g_ov.family = nullptr;
+    delete g_ov.penMate;     g_ov.penMate = nullptr;
+    delete g_ov.penEnemy;    g_ov.penEnemy = nullptr;
+    delete g_ov.penDead;     g_ov.penDead = nullptr;
+    delete g_ov.penItem;     g_ov.penItem = nullptr;
+    delete g_ov.brushText;   g_ov.brushText = nullptr;
+    delete g_ov.brushHpBack; g_ov.brushHpBack = nullptr;
+    delete g_ov.brushHpFill; g_ov.brushHpFill = nullptr;
+
+    delete g_ov.gfx; g_ov.gfx = nullptr;
+    delete g_ov.bmp; g_ov.bmp = nullptr;
+    if (g_ov.oldBmp && g_ov.memDC) { SelectObject(g_ov.memDC, g_ov.oldBmp); g_ov.oldBmp = nullptr; }
+    if (g_ov.dib)   { DeleteObject(g_ov.dib); g_ov.dib = nullptr; }
+    if (g_ov.memDC) { DeleteDC(g_ov.memDC); g_ov.memDC = nullptr; }
+    g_ov.bits = nullptr;
+    g_ov.w = g_ov.h = 0;
+
+    if (g_ov.hwnd) { DestroyWindow(g_ov.hwnd); g_ov.hwnd = nullptr; }
+    if (g_ov.gdiReady) { GdiplusShutdown(g_ov.gdiToken); g_ov.gdiReady = false; }
+}
+
+bool OverlayResize(int w, int h) {
+    if (w <= 0 || h <= 0) return false;
+    if (g_ov.gfx && g_ov.w == w && g_ov.h == h) return true;
+
+    delete g_ov.gfx; g_ov.gfx = nullptr;
+    delete g_ov.bmp; g_ov.bmp = nullptr;
+    if (g_ov.oldBmp && g_ov.memDC) { SelectObject(g_ov.memDC, g_ov.oldBmp); g_ov.oldBmp = nullptr; }
+    if (g_ov.dib)   { DeleteObject(g_ov.dib); g_ov.dib = nullptr; }
+    if (g_ov.memDC) { DeleteDC(g_ov.memDC); g_ov.memDC = nullptr; }
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;          // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    g_ov.dib = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!g_ov.dib || !bits) return false;
+
+    g_ov.memDC = CreateCompatibleDC(nullptr);
+    if (!g_ov.memDC) return false;
+    g_ov.oldBmp = SelectObject(g_ov.memDC, g_ov.dib);
+    g_ov.bits = bits;
+    g_ov.w = w;
+    g_ov.h = h;
+
+    g_ov.bmp = new Bitmap(w, h, w * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+    g_ov.gfx = Graphics::FromImage(g_ov.bmp);
+    if (!g_ov.gfx) return false;
+    g_ov.gfx->SetSmoothingMode(SmoothingModeAntiAlias);
+    g_ov.gfx->SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    return true;
+}
+
+void OverlayPresent(int x, int y) {
+    if (!g_ov.hwnd || !g_ov.memDC) return;
+    SetWindowPos(g_ov.hwnd, HWND_TOPMOST, x, y, g_ov.w, g_ov.h,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    POINT src = { 0, 0 };
+    POINT dst = { x, y };
+    SIZE  sz  = { g_ov.w, g_ov.h };
+    BLENDFUNCTION bf = {};
+    bf.BlendOp = AC_SRC_OVER;
+    bf.SourceConstantAlpha = 255;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+    UpdateLayeredWindow(g_ov.hwnd, nullptr, &dst, &sz, g_ov.memDC, &src, 0, &bf, ULW_ALPHA);
+}
+
+void OverlayHide() {
+    if (g_ov.hwnd) ShowWindow(g_ov.hwnd, SW_HIDE);
+}
+
+// ---------------------------------------------------------------- 画一帧
+struct Box {
+    float x0, y0, x1, y1;
+    float dist;
+    int   team;
+    float hp, maxHp;
+    bool  dead;
+    bool  isPlayer;
+    char  text[80];
+};
+
+void ToWide(const char* s, wchar_t* d, int n) {
+    int i = 0;
+    for (; i < n - 1 && s[i]; ++i) d[i] = (wchar_t)(unsigned char)s[i];
+    d[i] = 0;
+}
+
+void DrawFrame(const std::vector<Box>& boxes) {
+    if (!g_ov.gfx) return;
+
+    g_ov.gfx->Clear(Color(0, 0, 0, 0));
+    if (!OptEnabled()) return;
+
+    wchar_t wtext[96];
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        const Box& b = boxes[i];
+        Pen* pen = b.isPlayer ? (b.dead ? g_ov.penDead
+                                       : (b.team == g_stats.selfTeam ? g_ov.penMate : g_ov.penEnemy))
+                              : g_ov.penItem;
+
+        if (b.isPlayer) {
+            const float bw = b.x1 - b.x0;
+            const float bh = b.y1 - b.y0;
+            if (OptShowBoxes()) {
+                g_ov.gfx->DrawRectangle(pen, (INT)b.x0, (INT)b.y0, (INT)bw, (INT)bh);
+            }
+            if (OptShowHealth() && b.maxHp > 0.0f && !b.dead) {
+                float pct = b.hp / b.maxHp;
+                if (pct < 0.0f) pct = 0.0f;
+                if (pct > 1.0f) pct = 1.0f;
+                g_ov.gfx->FillRectangle(g_ov.brushHpBack, (INT)(b.x0 - 1), (INT)(b.y0 - 6), (INT)bw + 2, 4);
+                g_ov.gfx->FillRectangle(g_ov.brushHpFill, (INT)b.x0, (INT)(b.y0 - 5), (INT)(bw * pct), 2);
+            }
+        } else {
+            const float cx = (b.x0 + b.x1) * 0.5f;
+            const float cy = (b.y0 + b.y1) * 0.5f;
+            const float r = 6.0f;
+            PointF pts[5] = {
+                PointF(cx, cy - r), PointF(cx + r, cy), PointF(cx, cy + r),
+                PointF(cx - r, cy), PointF(cx, cy - r)
+            };
+            g_ov.gfx->DrawLines(pen, pts, 5);
+        }
+
+        if (b.text[0]) {
+            ToWide(b.text, wtext, 96);
+            g_ov.gfx->DrawString(wtext, -1, g_ov.font, PointF(b.x0, b.y0 - 18.0f), g_ov.brushText);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 收集实体
+void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
+                    const float cam[3], std::vector<Box>& out) {
+    g_stats.entsPlayers = 0;
+    if (!g_cache.valid) return;
+
+    for (size_t ai = 0; ai < g_cache.players.size(); ++ai) {
+        const ArchInfo& a = g_cache.players[ai];
+        const size_t n = a.count;
+        if (n == 0) continue;
+
+        std::vector<unsigned char> tf(n * 48);
+        if (!ReadBlock(a.block + (uint64_t)a.tf.stride * a.cap, tf.data(), tf.size())) continue;
+
+        std::vector<unsigned char> tm(n * 4), hpv(n * 4), mxv, alv;
+        if (!a.team.ok() || !ReadBlock(a.block + (uint64_t)a.team.stride * a.cap, tm.data(), tm.size())) continue;
+        if (!a.hp.ok()   || !ReadBlock(a.block + (uint64_t)a.hp.stride   * a.cap, hpv.data(), hpv.size())) continue;
+        if (a.maxHp.ok()) { mxv.resize(n * 4); if (!ReadBlock(a.block + (uint64_t)a.maxHp.stride * a.cap, mxv.data(), mxv.size())) mxv.clear(); }
+        if (a.alive.ok()) { alv.resize(n);     if (!ReadBlock(a.block + (uint64_t)a.alive.stride * a.cap, alv.data(), alv.size())) alv.clear(); }
+
+        for (size_t row = 0; row < n; ++row) {
+            float pos[3];
+            std::memcpy(pos, tf.data() + row * 48 + kPosOffset, 12);
+            if (!(pos[0] == pos[0]) || !(pos[1] == pos[1]) || !(pos[2] == pos[2])) continue;
+            if (pos[0] == 0.0f && pos[1] == 0.0f && pos[2] == 0.0f) continue;
+            if (pos[0] < -8000.0f || pos[0] > 8000.0f || pos[2] < -8000.0f || pos[2] > 8000.0f) continue;
+
+            int team = 0;
+            std::memcpy(&team, tm.data() + row * 4, 4);
+            if (team < 0 || team > 64) continue;
+
+            float hp = 0.0f;
+            std::memcpy(&hp, hpv.data() + row * 4, 4);
+            if (!(hp == hp)) continue;
+
+            float maxHp = -1.0f;
+            if (!mxv.empty()) std::memcpy(&maxHp, mxv.data() + row * 4, 4);
+
+            bool alive = (hp > 0.0f);
+            if (!alv.empty()) alive = alv[row] != 0;
+
+            const float dx = pos[0] - cam[0], dy = pos[1] - cam[1], dz = pos[2] - cam[2];
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+
+            ++g_stats.entsPlayers;
+
+            if (dist < 3.5f) { g_stats.selfTeam = team; continue; }   // 自己
+            if (dist > g_opt.maxPlayerDist) continue;
+            if (g_opt.skipDead && (!alive || hp <= 0.0f)) continue;
+            if (!g_opt.drawTeammates && g_stats.selfTeam >= 0 && team == g_stats.selfTeam) continue;
+
+            float fx, fy, hx, hy;
+            if (!Project(pos[0], pos[1], pos[2], view, proj, w, h, fx, fy)) continue;
+            if (!Project(pos[0], pos[1] + kHeadHeight, pos[2], view, proj, w, h, hx, hy)) continue;
+
+            const float bh = fy - hy;
+            if (bh < 8.0f || bh > 900.0f) continue;
+            const float bw = bh * 0.5f;
+            if (fx < -bw || fx > (float)w + bw) continue;
+
+            Box b = {};
+            b.isPlayer = true;
+            b.x0 = fx - bw * 0.5f;
+            b.x1 = b.x0 + bw;
+            b.y0 = hy;
+            b.y1 = hy + bh;
+            b.dist = dist;
+            b.team = team;
+            b.hp = hp;
+            b.maxHp = maxHp;
+            b.dead = (!alive || hp <= 0.0f);
+            if (g_opt.showDistance) std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
+            out.push_back(b);
+        }
+    }
+}
+
+void CollectItems(const Mat4& view, const Mat4& proj, int w, int h,
+                  const float cam[3], std::vector<Box>& out) {
+    if (!g_cache.valid || !g_opt.items) return;
+
+    int drawn = 0;
+    for (size_t ai = 0; ai < g_cache.items.size() && drawn < kMaxItems; ++ai) {
+        const ArchInfo& a = g_cache.items[ai];
+        const size_t n = a.count;
+        if (n == 0) continue;
+
+        std::vector<unsigned char> tf(n * 48);
+        if (!ReadBlock(a.block + (uint64_t)a.tf.stride * a.cap, tf.data(), tf.size())) continue;
+
+        std::vector<unsigned char> nm, ground, vis, looted;
+        if (a.name.ok())     { nm.resize(n * 24); if (!ReadBlock(a.block + (uint64_t)a.name.stride * a.cap, nm.data(), nm.size())) nm.clear(); }
+        if (a.onGround.ok()) { ground.resize(n);  if (!ReadBlock(a.block + (uint64_t)a.onGround.stride * a.cap, ground.data(), ground.size())) ground.clear(); }
+        if (a.visible.ok())  { vis.resize(n);     if (!ReadBlock(a.block + (uint64_t)a.visible.stride * a.cap, vis.data(), vis.size())) vis.clear(); }
+        if (a.looted.ok())   { looted.resize(n);  if (!ReadBlock(a.block + (uint64_t)a.looted.stride * a.cap, looted.data(), looted.size())) looted.clear(); }
+
+        for (size_t row = 0; row < n && drawn < kMaxItems; ++row) {
+            if (g_opt.itemsOnGround && !ground.empty() && ground[row] == 0) continue;
+            if (g_opt.itemsVisible  && !vis.empty()    && vis[row] == 0) continue;
+            if (!looted.empty() && looted[row] != 0) continue;
+
+            float pos[3];
+            std::memcpy(pos, tf.data() + row * 48 + kPosOffset, 12);
+            if (!(pos[0] == pos[0]) || !(pos[2] == pos[2])) continue;
+            if (pos[0] == 0.0f && pos[1] == 0.0f && pos[2] == 0.0f) continue;
+
+            const float dx = pos[0] - cam[0], dy = pos[1] - cam[1], dz = pos[2] - cam[2];
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > g_opt.maxItemDist || dist < 0.5f) continue;
+
+            float sx, sy;
+            if (!Project(pos[0], pos[1], pos[2], view, proj, w, h, sx, sy)) continue;
+            if (sx < -32.0f || sx > (float)w + 32.0f || sy < -32.0f || sy > (float)h + 32.0f) continue;
+
+            Box b = {};
+            b.isPlayer = false;
+            b.x0 = sx - 6.0f; b.x1 = sx + 6.0f;
+            b.y0 = sy - 6.0f; b.y1 = sy + 6.0f;
+            b.dist = dist;
+            b.team = -1;
+
+            if (!nm.empty()) {
+                std::string name = ReadEcsString(a.block + (uint64_t)a.name.stride * a.cap + row * (uint64_t)a.name.size);
+                if (name.empty() && a.gunLoc.ok()) {
+                    name = ReadEcsString(a.block + (uint64_t)a.gunLoc.stride * a.cap + row * (uint64_t)a.gunLoc.size);
+                }
+                if (!name.empty()) {
+                    if (g_opt.showDistance)
+                        std::snprintf(b.text, sizeof(b.text), "%s %dm", name.c_str(), (int)(dist + 0.5f));
+                    else
+                        std::snprintf(b.text, sizeof(b.text), "%s", name.c_str());
+                }
+            }
+            if (!b.text[0] && g_opt.showDistance)
+                std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
+
+            out.push_back(b);
+            ++drawn;
+        }
+    }
+    g_stats.drawnItems = drawn;
+}
+
+// ---------------------------------------------------------------- 找游戏窗口
+struct FindCtx { DWORD pid; HWND found; };
+
+BOOL CALLBACK FindGameProc(HWND h, LPARAM lp) {
+    FindCtx* ctx = (FindCtx*)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != ctx->pid || !IsWindowVisible(h)) return TRUE;
+    RECT r = {};
+    if (!GetClientRect(h, &r)) return TRUE;
+    if ((r.right - r.left) > 640 && (r.bottom - r.top) > 360) {
+        ctx->found = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+HWND FindGameWindow(DWORD pid) {
+    FindCtx ctx = { pid, nullptr };
+    EnumWindows(FindGameProc, (LPARAM)&ctx);
+    return ctx.found;
+}
+
+// ---------------------------------------------------------------- 线程
+void Loop() {
+    if (!OverlayCreate()) {
+        SetNote("叠层窗口创建失败");
+        return;
+    }
+    g_stats.overlayReady = true;
+
+    HWND     game = nullptr;
+    uint64_t lastBuild = 0;
+    uint64_t lastFpsAt = GetTickCount64();
+    int      frames = 0;
+    std::vector<Box> boxes;
+    boxes.reserve(512);
+
+    Mat4  view, proj;
+    float cam[3] = { 0.0f, 0.0f, 0.0f };
+
+    while (!g_stop.load()) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        if (!g_opt.enabled && !g_opt.preview) {
+            OverlayHide();
+            Sleep(120);
+            continue;
+        }
+
+        if (g_opt.preview) {
+            const int sw = GetSystemMetrics(SM_CXSCREEN);
+            const int sh = GetSystemMetrics(SM_CYSCREEN);
+            if (!OverlayResize(sw, sh)) { Sleep(200); continue; }
+
+            boxes.clear();
+            for (int i = 0; i < 3; ++i) {
+                Box b = {};
+                b.isPlayer = true;
+                b.x0 = 120.0f + i * 220.0f;
+                b.y0 = 160.0f;
+                b.x1 = b.x0 + 70.0f;
+                b.y1 = b.y0 + 160.0f;
+                b.team = i;
+                b.hp = 50.0f + i * 20.0f;
+                b.maxHp = 100.0f;
+                b.dist = 30.0f + i * 10.0f;
+                std::snprintf(b.text, sizeof(b.text), "self-test %dm", (int)b.dist);
+                boxes.push_back(b);
+            }
+            DrawFrame(boxes);
+            OverlayPresent(0, 0);
+            g_stats.drawnPlayers = (int)boxes.size();
+            SetNote("自检模式：画了 3 个假框，说明叠层与绘制链路正常");
+            Sleep(16);
+            continue;
+        }
+
+        if (!phys::Attached()) {
+            if (!phys::EnsureAttached(kExe)) {
+                OverlayHide();
+                SetNote("未附加：%s", phys::LastError());
+                Sleep(300);
+                continue;
+            }
+        }
+
+        const uint64_t base = phys::Base();
+        if (!base) { Sleep(200); continue; }
+
+        if (!game || !IsWindow(game)) {
+            game = FindGameWindow((DWORD)phys::Pid());
+            if (!game) {
+                OverlayHide();
+                SetNote("找不到游戏窗口（需要窗口化/无边框模式）");
+                Sleep(400);
+                continue;
+            }
+        }
+
+        RECT cr = {};
+        if (!GetClientRect(game, &cr)) { game = nullptr; continue; }
+        const int cw = cr.right - cr.left;
+        const int ch = cr.bottom - cr.top;
+        if (cw <= 0 || ch <= 0) { Sleep(100); continue; }
+
+        POINT org = { 0, 0 };
+        ClientToScreen(game, &org);
+
+        if (!OverlayResize(cw, ch)) { Sleep(200); continue; }
+
+        unsigned char camBuf[64] = {};
+        if (!ReadBlock(base + RVA_VIEW, camBuf, 64)) { Sleep(100); continue; }
+        std::memcpy(view.m, camBuf, 64);
+        if (!ReadBlock(base + RVA_PROJ, camBuf, 64)) { Sleep(100); continue; }
+        std::memcpy(proj.m, camBuf, 64);
+        ReadBlock(base + RVA_CAMPOS, cam, 12);
+
+        const uint64_t now = GetTickCount64();
+        if (!g_cache.valid || g_cache.base != base || (now - lastBuild) > 3000) {
+            BuildCache(base);
+            lastBuild = now;
+        }
+
+        boxes.clear();
+        if (g_opt.players) CollectPlayers(view, proj, cw, ch, cam, boxes);
+        if (g_opt.items)   CollectItems(view, proj, cw, ch, cam, boxes);
+
+        DrawFrame(boxes);
+        OverlayPresent(org.x, org.y);
+
+        g_stats.attached = true;
+        g_stats.archPlayers = (int)g_cache.players.size();
+        g_stats.archItems = (int)g_cache.items.size();
+        int pc = 0;
+        for (size_t i = 0; i < boxes.size(); ++i) if (boxes[i].isPlayer) ++pc;
+        g_stats.drawnPlayers = pc;
+        g_stats.camX = cam[0];
+        g_stats.camY = cam[1];
+        g_stats.camZ = cam[2];
+        SetNote("base=0x%llX  人物arch=%d 物品arch=%d", (unsigned long long)base,
+                (int)g_cache.players.size(), (int)g_cache.items.size());
+
+        ++frames;
+        if (now - lastFpsAt >= 1000) {
+            g_stats.fps = (float)frames * 1000.0f / (float)(now - lastFpsAt);
+            frames = 0;
+            lastFpsAt = now;
+        }
+
+        Sleep(8);
+    }
+
+    OverlayDestroy();
+    g_stats.overlayReady = false;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- 公开接口
+void Start() {
+    if (g_run.load()) return;
+    g_stop.store(false);
+    g_run.store(true);
+    g_thread = std::thread([]() {
+        Loop();
+        g_run.store(false);
+    });
+}
+
+void Stop() {
+    if (!g_run.load()) return;
+    g_stop.store(true);
+    if (g_thread.joinable()) g_thread.join();
+    g_run.store(false);
+    g_stats.overlayReady = false;
+}
+
+bool Running() { return g_run.load(); }
+
+void Toggle() { std::lock_guard<std::mutex> lk(g_optMx); g_opt.enabled = !g_opt.enabled; }
+void SetEnabled(bool on) { std::lock_guard<std::mutex> lk(g_optMx); g_opt.enabled = on; }
+bool Enabled() { return g_opt.enabled; }
+
+void SetOptions(const Options& o) {
+    std::lock_guard<std::mutex> lk(g_optMx);
+    g_opt = o;
+}
+
+const Options& GetOptions() { return g_opt; }
+
+Stats GetStats() { return g_stats; }
+
+} // namespace esp
