@@ -334,6 +334,10 @@ void DrawPanel(crs::Instakill& ik) {
         if (ImGui::SliderFloat("人物最远距离", &o.maxPlayerDist, 10.0f, 1000.0f, "%.0f m")) changed = true;
         ImGui::SetNextItemWidth(280);
         if (ImGui::SliderFloat("物品最远距离", &o.maxItemDist, 10.0f, 500.0f, "%.0f m")) changed = true;
+        ImGui::SetNextItemWidth(280);
+        if (ImGui::SliderFloat("标签最远距离（0=不限）", &o.labelMaxDist, 0.0f, 500.0f, "%.0f m")) changed = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("文字底衬", &o.labelBg)) changed = true;
 
         if (changed) esp::SetOptions(o);
 

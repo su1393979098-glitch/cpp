@@ -303,7 +303,17 @@ struct Overlay {
     Pen*        penUtility = nullptr;
     Pen*        penBuff = nullptr;
     Pen*        penOther = nullptr;
-    SolidBrush* brushText = nullptr;
+    // 文字：按分类上色 + 深色底衬
+    SolidBrush* textWeapon = nullptr;
+    SolidBrush* textAmmo = nullptr;
+    SolidBrush* textContainer = nullptr;
+    SolidBrush* textMedical = nullptr;
+    SolidBrush* textUtility = nullptr;
+    SolidBrush* textBuff = nullptr;
+    SolidBrush* textOther = nullptr;
+    SolidBrush* textPlayer = nullptr;
+    SolidBrush* brushText = nullptr;     // 自查模式用
+    SolidBrush* brushLabelBg = nullptr;  // 文字底衬
     SolidBrush* brushHpBack = nullptr;
     SolidBrush* brushHpFill = nullptr;
 };
@@ -344,16 +354,36 @@ bool OverlayCreate() {
     g_ov.penUtility   = new Pen(Color(215, 229, 231, 235), 1.5f);  // 浅灰
     g_ov.penBuff      = new Pen(Color(215, 244, 114, 182), 1.5f);  // 粉
     g_ov.penOther     = new Pen(Color(190, 156, 163, 175), 1.2f);  // 灰
-    g_ov.brushText   = new SolidBrush(Color(255, 235, 235, 235));
-    g_ov.brushHpBack = new SolidBrush(Color(150, 0, 0, 0));
-    g_ov.brushHpFill = new SolidBrush(Color(255, 220, 45, 45));
+    g_ov.brushText    = new SolidBrush(Color(255, 240, 240, 240));
+    g_ov.brushLabelBg = new SolidBrush(Color(170, 0, 0, 0));
+    g_ov.brushHpBack  = new SolidBrush(Color(150, 0, 0, 0));
+    g_ov.brushHpFill  = new SolidBrush(Color(255, 220, 45, 45));
 
-    g_ov.family = new FontFamily(L"Consolas");
+    // 文字颜色跟分类走，别一律白色（亮背景下白字会直接看不见）
+    g_ov.textPlayer    = new SolidBrush(Color(255, 240, 240, 240));
+    g_ov.textWeapon    = new SolidBrush(Color(255, 150, 200, 255));
+    g_ov.textAmmo      = new SolidBrush(Color(255, 255, 214, 120));
+    g_ov.textContainer = new SolidBrush(Color(255, 222, 186, 255));
+    g_ov.textMedical   = new SolidBrush(Color(255, 130, 245, 185));
+    g_ov.textUtility   = new SolidBrush(Color(255, 236, 236, 236));
+    g_ov.textBuff      = new SolidBrush(Color(255, 255, 155, 225));
+    g_ov.textOther     = new SolidBrush(Color(255, 205, 205, 205));
+
+    // 中文字体：Consolas 没有汉字字形，画中文会掉字/丑
+    g_ov.family = new FontFamily(L"Microsoft YaHei");
+    if (!g_ov.family->IsAvailable()) {
+        delete g_ov.family;
+        g_ov.family = new FontFamily(L"SimHei");
+    }
+    if (!g_ov.family->IsAvailable()) {
+        delete g_ov.family;
+        g_ov.family = new FontFamily(L"Microsoft JhengHei");
+    }
     if (!g_ov.family->IsAvailable()) {
         delete g_ov.family;
         g_ov.family = new FontFamily(L"Arial");
     }
-    g_ov.font = new Font(g_ov.family, 12.0f, FontStyleBold, UnitPixel);
+    g_ov.font = new Font(g_ov.family, 13.0f, FontStyleRegular, UnitPixel);
 
     return true;
 }
@@ -372,6 +402,15 @@ void OverlayDestroy() {
     delete g_ov.penBuff;      g_ov.penBuff = nullptr;
     delete g_ov.penOther;     g_ov.penOther = nullptr;
     delete g_ov.brushText;   g_ov.brushText = nullptr;
+    delete g_ov.textPlayer;    g_ov.textPlayer = nullptr;
+    delete g_ov.textWeapon;    g_ov.textWeapon = nullptr;
+    delete g_ov.textAmmo;      g_ov.textAmmo = nullptr;
+    delete g_ov.textContainer; g_ov.textContainer = nullptr;
+    delete g_ov.textMedical;   g_ov.textMedical = nullptr;
+    delete g_ov.textUtility;   g_ov.textUtility = nullptr;
+    delete g_ov.textBuff;      g_ov.textBuff = nullptr;
+    delete g_ov.textOther;     g_ov.textOther = nullptr;
+    delete g_ov.brushLabelBg;  g_ov.brushLabelBg = nullptr;
     delete g_ov.brushHpBack; g_ov.brushHpBack = nullptr;
     delete g_ov.brushHpFill; g_ov.brushHpFill = nullptr;
 
@@ -487,6 +526,19 @@ Pen* ItemPenFor(uint32_t cat) {
     }
 }
 
+SolidBrush* TextBrushFor(const Box& b) {
+    if (b.isPlayer) return g_ov.textPlayer;
+    switch (b.cat) {
+    case itemdb::kWeapon:    return g_ov.textWeapon;
+    case itemdb::kAmmo:      return g_ov.textAmmo;
+    case itemdb::kContainer: return g_ov.textContainer;
+    case itemdb::kMedical:   return g_ov.textMedical;
+    case itemdb::kUtility:   return g_ov.textUtility;
+    case itemdb::kBuff:      return g_ov.textBuff;
+    default:                 return g_ov.textOther;
+    }
+}
+
 void DrawFrame(const std::vector<Box>& boxes) {
     if (!g_ov.gfx) return;
 
@@ -526,7 +578,17 @@ void DrawFrame(const std::vector<Box>& boxes) {
 
         if (b.text[0]) {
             ToWide(b.text, wtext, 192);
-            g_ov.gfx->DrawString(wtext, -1, g_ov.font, PointF(b.x0, b.y0 - 18.0f), g_ov.brushText);
+            const float tx = b.x0;
+            const float ty = b.y0 - 18.0f;
+            if (g_opt.labelBg) {
+                // 深色底衬：亮背景（雪地/阳光草地）下白字会直接看不见
+                RectF m(0.0f, 0.0f, 0.0f, 0.0f);
+                g_ov.gfx->MeasureString(wtext, -1, g_ov.font, PointF(0.0f, 0.0f), &m);
+                g_ov.gfx->FillRectangle(g_ov.brushLabelBg,
+                                        (INT)(tx - 3.0f), (INT)(ty - 1.0f),
+                                        (INT)(m.Width + 6.0f), (INT)(m.Height + 2.0f));
+            }
+            g_ov.gfx->DrawString(wtext, -1, g_ov.font, PointF(tx, ty), TextBrushFor(b));
         }
     }
 }
@@ -602,7 +664,9 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
             b.hp = hp;
             b.maxHp = maxHp;
             b.dead = (!alive || hp <= 0.0f);
-            if (g_opt.showDistance) std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
+            const bool labelOk = (g_opt.labelMaxDist <= 0.0f) || (dist <= g_opt.labelMaxDist);
+            if (g_opt.showDistance && labelOk)
+                std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
             out.push_back(b);
         }
     }
@@ -674,14 +738,18 @@ void CollectItems(const Mat4& view, const Mat4& proj, int w, int h,
             if (g_opt.hideUnknown && !ie.translated) continue;         // 表里没有的不画
 
             b.cat = ie.cat;
-            if (g_opt.showItemName && !ie.name.empty()) {
-                const std::string shown = Shorten(ie.name, 20);
-                if (g_opt.showDistance)
+            const bool labelAllowed = (g_opt.labelMaxDist <= 0.0f) || (dist <= g_opt.labelMaxDist);
+            if (labelAllowed) {
+                std::string shown;
+                if (g_opt.showItemName) {
+                    shown = ie.name.empty() ? std::string("物品") : Shorten(ie.name, 20);
+                }
+                if (!shown.empty() && g_opt.showDistance)
                     std::snprintf(b.text, sizeof(b.text), "%s %dm", shown.c_str(), (int)(dist + 0.5f));
-                else
+                else if (!shown.empty())
                     std::snprintf(b.text, sizeof(b.text), "%s", shown.c_str());
-            } else if (g_opt.showDistance) {
-                std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
+                else if (g_opt.showDistance)
+                    std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
             }
 
             out.push_back(b);

@@ -34,6 +34,8 @@ struct Options {
     float maxItemDist   = 150.0f;
     uint32_t itemCats   = 0x7Fu;   // 物品分类位（见 crs/itemdb.h 的 Category）
     bool  hideUnknown   = false;   // 隐藏表里没有的物品（名不全的）
+    bool  labelBg       = true;    // 文字后面加深色底衬（亮背景下也能看清）
+    float labelMaxDist  = 200.0f;  // 超过这个距离不画文字（0 = 不限制）
     bool  preview       = false;   // 自检模式
 };
 
