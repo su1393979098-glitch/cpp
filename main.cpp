@@ -24,6 +24,7 @@
 #include "crs/instakill.h"
 #include "crs/offsets.h"
 #include "crs/esp.h"
+#include "crs/aim.h"
 #include "crs/weapon.h"
 #include "mem/crsed_drv.h"
 #include "mem/gdrv.h"
@@ -189,6 +190,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             else if (wParam == 5) weapon::ToggleNoRecoil();   // F6：无后坐力/无扩散
             else if (wParam == 6) esp::PanicHide(5.0f);       // F10：一键隐身 5 秒
             else if (wParam == 7) InterlockedExchange(&g_shotRequest, 1);   // F12：界面存图
+            else if (wParam == 8) aim::Toggle();               // F4：自瞄总开关
         }
         return 0;
 
@@ -386,9 +388,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     RegisterHotKey(hwnd, 5, MOD_NOREPEAT, VK_F6);      // 无后坐力 + 无扩散
     RegisterHotKey(hwnd, 6, MOD_NOREPEAT, VK_F10);     // 一键隐身 5 秒（反截图）
     RegisterHotKey(hwnd, 7, MOD_NOREPEAT, VK_F12);     // 界面存图（写到 exe 同目录）
+    RegisterHotKey(hwnd, 8, MOD_NOREPEAT, VK_F4);      // 自瞄总开关
 
     // ESP：独立叠层窗口 + 自己的线程（读内存仍走 phys::）
     esp::Start();
+    aim::Start();
 
     // ---------------- 主循环 ----------------
     const ImVec4 clearColor = ImGui::ColorConvertU32ToFloat4(Theme::PrimaryBg);
@@ -452,6 +456,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     gdrv::Shutdown();   // 释放页映射缓存；若服务是我们装的会一并删掉
 
+    aim::Stop();        // 关自瞄线程（先停它，免得退出瞬间还在推鼠标）
     esp::Stop();        // 关叠层窗口 + 等 ESP 线程退出
 
     UnregisterHotKey(hwnd, 1);

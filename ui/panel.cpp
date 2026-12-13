@@ -11,6 +11,7 @@
 #include "ui_widgets.h"
 #include "fonts.h"
 
+#include "../crs/aim.h"
 #include "../crs/esp.h"
 #include "../crs/instakill.h"
 #include "../crs/itemdb.h"
@@ -39,7 +40,7 @@ constexpr float kTopH  = 72.0f;
 constexpr float kPad   = 22.0f;
 constexpr float kGap   = 16.0f;
 
-enum Page { kHome = 0, kEsp = 1, kFunc = 2, kSettings = 3 };
+enum Page { kHome = 0, kEsp = 1, kFunc = 2, kAim = 3, kSettings = 4 };
 int g_page = kHome;
 
 // ---------------------------------------------------------------- 文字助手
@@ -99,10 +100,10 @@ void DrawRail(ImVec2 origin, float height) {
                                 A(Accent, 0.0f), A(Accent, 0.0f));
     TextAtCenter(fTitle, ImVec2(lp.x + 23, lp.y + 23), IM_COL32(255, 255, 255, 255), "CR");
 
-    const char* labels[4] = { "主页", "透视", "功能", "设置" };
+    const char* labels[5] = { "主页", "透视", "功能", "自瞄", "设置" };
     ImGui::SetCursorScreenPos(ImVec2(origin.x + (kRailW - 66.0f) * 0.5f, origin.y + 84.0f));
     ImGui::BeginGroup();
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         ImGui::PushID(i);
         if (NavItem("##nav", labels[i], i, g_page == i, 66.0f)) g_page = i;
         ImGui::PopID();
@@ -676,6 +677,118 @@ void PageSettings(crs::Instakill& ik) {
     ImGui::Dummy(ImVec2(0, 8));
 }
 
+
+// ---------------------------------------------------------------- 自瞄页
+void PageAim(crs::Instakill& ik) {
+    (void)ik;
+    aim::Options o = aim::GetOptions();
+    bool changed = false;
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float colW = (avail.x - kGap) * 0.5f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float panelH = 330.0f;
+
+    auto panel = [&](ImVec2 p0, const char* title) {
+        const ImVec2 p1(p0.x + colW, p0.y + panelH);
+        Card(p0, p1, false);
+        if (fBody) ImGui::PushFont(fBody);
+        TextAt(ImVec2(p0.x + 20, p0.y + 16), Text, title);
+        if (fBody) ImGui::PopFont();
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + 20, p0.y + 48));
+        ImGui::BeginGroup();
+    };
+    auto panelEnd = [&](ImVec2 p0) {
+        ImGui::EndGroup();
+        ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + panelH + kGap));
+    };
+
+    // ---- 左：开关与激活方式 ----
+    panel(p, "激活方式");
+    {
+        bool on = o.enabled;
+        ImVec2 sp = ImGui::GetCursorScreenPos();
+        if (fSmall) ImGui::PushFont(fSmall);
+        TextAt(sp, on ? Success : TextFaint, on ? "总开关：已开启" : "总开关：已关闭");
+        if (fSmall) ImGui::PopFont();
+        ImGui::SetCursorScreenPos(ImVec2(p.x + colW - 92.0f, sp.y - 6.0f));
+        if (ToggleSwitch("##aimOn", &on, 54.0f, 30.0f)) { o.enabled = on; changed = true; }
+        ImGui::SetCursorScreenPos(ImVec2(p.x + 20, sp.y + 34.0f));
+
+        GroupTitle("模式");
+        {
+            bool hold = (o.mode == aim::kModeHold), tog = (o.mode == aim::kModeToggle),
+                 alw = (o.mode == aim::kModeAlways);
+            if (Chip("按住", &hold)) { o.mode = aim::kModeHold; changed = true; }
+            ImGui::SameLine(0, 8);
+            if (Chip("切换", &tog)) { o.mode = aim::kModeToggle; changed = true; }
+            ImGui::SameLine(0, 8);
+            if (Chip("常开", &alw)) { o.mode = aim::kModeAlways; changed = true; }
+        }
+        Gap(8);
+        GroupTitle("激活键（按住模式）");
+        {
+            const char* names[5] = { "右键", "侧键1", "侧键2", "Shift", "Alt" };
+            for (int i = 0; i < 5; ++i) {
+                bool sel = (o.keySel == i);
+                ImGui::PushID(100 + i);
+                if (Chip(names[i], &sel)) { o.keySel = i; changed = true; }
+                ImGui::PopID();
+                if (i != 4) ImGui::SameLine(0, 7);
+            }
+        }
+        Gap(8);
+        if (ImGui::Checkbox("只在 FOV 圈内锁定", &o.requireFov)) changed = true;
+        if (ImGui::Checkbox("显示 FOV 圈", &o.drawFov)) changed = true;
+        if (ImGui::Checkbox("跳过队友", &o.skipTeammates)) changed = true;
+    }
+    panelEnd(p);
+
+    // ---- 右：参数 ----
+    const ImVec2 p2(p.x + colW + kGap, p.y);
+    panel(p2, "瞄准参数");
+    {
+        if (SliderRow("FOV 半径 (像素)", &o.fovPx, 20.0f, 600.0f, "%.0f px")) changed = true;
+        Gap(2);
+        if (SliderRow("平滑（越小越慢）", &o.smooth, 0.05f, 1.0f, "%.2f")) changed = true;
+        Gap(2);
+        if (SliderRow("单次最大移动", &o.maxStep, 5.0f, 200.0f, "%.0f px")) changed = true;
+        Gap(2);
+        if (SliderRow("最大距离", &o.maxDist, 20.0f, 1000.0f, "%.0f 米")) changed = true;
+        Gap(6);
+        GroupTitle("瞄准部位");
+        {
+            bool head = o.aimHead, chest = !o.aimHead;
+            if (Chip("头部", &head)) { o.aimHead = true; changed = true; }
+            ImGui::SameLine(0, 8);
+            if (Chip("胸部", &chest)) { o.aimHead = false; changed = true; }
+        }
+    }
+    panelEnd(p2);
+
+    // ---- 统计 ----
+    const aim::Stats st = aim::GetStats();
+    const ImVec2 sp = ImGui::GetCursorScreenPos();
+    const ImVec2 sp1(sp.x + avail.x, sp.y + 104.0f);
+    Card(sp, sp1, st.engaged);
+    char b1[220], b2[220];
+    std::snprintf(b1, sizeof(b1), "线程 %s ｜ 激活键 %s ｜ %s ｜ 候选 %d ｜ 目标 %.0f 米",
+                  st.running ? "运行中" : "未启动",
+                  st.keyDown ? "按下" : "松开",
+                  st.engaged ? "锁定中" : "未锁定",
+                  st.candidates, st.targetDist);
+    std::snprintf(b2, sizeof(b2), "偏移 %.0f, %.0f 像素 ｜ 已发送 %d 次 ｜ 分辨率 %d×%d",
+                  st.offsetX, st.offsetY, st.sends, st.screenW, st.screenH);
+    if (fSmall) ImGui::PushFont(fSmall);
+    TextAt(ImVec2(sp.x + 20, sp.y + 16), st.engaged ? Success : TextDim, b1);
+    TextAt(ImVec2(sp.x + 20, sp.y + 42), TextDim, b2);
+    TextAt(ImVec2(sp.x + 20, sp.y + 68), TextFaint, st.note);
+    if (fSmall) ImGui::PopFont();
+
+    if (changed) aim::SetOptions(o);
+    ImGui::Dummy(ImVec2(0, 8));
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- 入口
@@ -708,6 +821,7 @@ void DrawPanel(crs::Instakill& ik) {
     case kHome:     PageHome(ik); break;
     case kEsp:      PageEsp(ik); break;
     case kFunc:     PageFunc(ik); break;
+    case kAim:      PageAim(ik); break;
     default:        PageSettings(ik); break;
     }
 

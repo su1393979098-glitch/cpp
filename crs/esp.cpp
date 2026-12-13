@@ -14,6 +14,7 @@
 // ============================================================================
 
 #include "esp.h"
+#include "aim.h"
 
 #include "itemdb.h"
 #include "../mem/phys_mem.h"
@@ -585,6 +586,25 @@ void DrawFrame(const std::vector<Box>& boxes) {
     if (!g_ov.gfx) return;
 
     g_ov.gfx->Clear(Color(0, 0, 0, 0));
+
+    // 自瞄 FOV 圈（即使透视绘制关掉也画，方便调参）
+    {
+        const aim::Options ao = aim::GetOptions();
+        if (ao.enabled && ao.drawFov && ao.fovPx > 1.0f && g_ov.bmp) {
+            static Pen* s_fovPen = nullptr;
+            if (!s_fovPen) {
+                const int a = (int)((ao.fovAlpha < 0.05f ? 0.05f : (ao.fovAlpha > 1.0f ? 1.0f : ao.fovAlpha)) * 255.0f);
+                s_fovPen = new Pen(Color(a, 255, 255, 255), 1.6f);
+            }
+            const float w = (float)g_ov.bmp->GetWidth(), h = (float)g_ov.bmp->GetHeight();
+            const float cx = w * 0.5f, cy = h * 0.5f;
+            const float r = ao.fovPx;
+            g_ov.gfx->DrawEllipse(s_fovPen, cx - r, cy - r, r * 2.0f, r * 2.0f);
+            g_ov.gfx->DrawLine(s_fovPen, cx - 6.0f, cy, cx + 6.0f, cy);
+            g_ov.gfx->DrawLine(s_fovPen, cx, cy - 6.0f, cx, cy + 6.0f);
+        }
+    }
+
     if (!OptEnabled()) return;
 
     wchar_t wtext[192];
@@ -639,7 +659,11 @@ void DrawFrame(const std::vector<Box>& boxes) {
 void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
                     const float cam[3], std::vector<Box>& out) {
     g_stats.entsPlayers = 0;
-    if (!g_cache.valid) return;
+    std::vector<aim::Candidate> aimList;
+    if (!g_cache.valid) {
+        aim::SubmitFrame(nullptr, 0, 0, 0, -1);
+        return;
+    }
 
     for (size_t ai = 0; ai < g_cache.players.size(); ++ai) {
         const ArchInfo& a = g_cache.players[ai];
@@ -712,8 +736,19 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
             if (g_opt.showDistance && labelOk)
                 std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
             out.push_back(b);
+
+            aim::Candidate ac;
+            ac.hx = hx; ac.hy = hy;
+            ac.bx = fx; ac.by = fy - bh * 0.5f;
+            ac.dist = dist;
+            ac.team = team;
+            ac.dead = b.dead;
+            aimList.push_back(ac);
         }
     }
+
+    aim::SubmitFrame(aimList.empty() ? nullptr : aimList.data(), (int)aimList.size(),
+                     w, h, g_stats.selfTeam);
 }
 
 void CollectItems(const Mat4& view, const Mat4& proj, int w, int h,
@@ -954,7 +989,7 @@ void Loop() {
 
         const uint64_t f0 = GetTickCount64();
         boxes.clear();
-        if (g_opt.players) CollectPlayers(view, proj, cw, ch, cam, boxes);
+        if (g_opt.players || aim::WantsFrame()) CollectPlayers(view, proj, cw, ch, cam, boxes);
         if (g_opt.items)   CollectItems(view, proj, cw, ch, cam, boxes);
 
         DrawFrame(boxes);
