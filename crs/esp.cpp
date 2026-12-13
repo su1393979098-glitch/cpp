@@ -665,6 +665,17 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         return;
     }
 
+    // ---- 阶段 1：把这一帧所有玩家行读成原始记录（先不判断谁是自己）----
+    struct Raw {
+        float pos[3];
+        int   team;
+        float hp, maxHp;
+        bool  alive;
+        float dist;
+    };
+    std::vector<Raw> raw;
+    raw.reserve(512);
+
     for (size_t ai = 0; ai < g_cache.players.size(); ++ai) {
         const ArchInfo& a = g_cache.players[ai];
         const size_t n = a.count;
@@ -680,71 +691,88 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
         if (a.alive.ok()) { alv.resize(n);     if (!ReadBlock(a.block + (uint64_t)a.alive.stride * a.cap, alv.data(), alv.size())) alv.clear(); }
 
         for (size_t row = 0; row < n; ++row) {
-            float pos[3];
-            std::memcpy(pos, tf.data() + row * 48 + kPosOffset, 12);
-            if (!(pos[0] == pos[0]) || !(pos[1] == pos[1]) || !(pos[2] == pos[2])) continue;
-            if (pos[0] == 0.0f && pos[1] == 0.0f && pos[2] == 0.0f) continue;
-            if (pos[0] < -8000.0f || pos[0] > 8000.0f || pos[2] < -8000.0f || pos[2] > 8000.0f) continue;
+            Raw r = {};
+            std::memcpy(r.pos, tf.data() + row * 48 + kPosOffset, 12);
+            if (!(r.pos[0] == r.pos[0]) || !(r.pos[1] == r.pos[1]) || !(r.pos[2] == r.pos[2])) continue;
+            if (r.pos[0] == 0.0f && r.pos[1] == 0.0f && r.pos[2] == 0.0f) continue;
+            if (r.pos[0] < -8000.0f || r.pos[0] > 8000.0f || r.pos[2] < -8000.0f || r.pos[2] > 8000.0f) continue;
 
-            int team = 0;
-            std::memcpy(&team, tm.data() + row * 4, 4);
-            if (team < 0 || team > 64) continue;
+            std::memcpy(&r.team, tm.data() + row * 4, 4);
+            if (r.team < 0 || r.team > 64) continue;
 
-            float hp = 0.0f;
-            std::memcpy(&hp, hpv.data() + row * 4, 4);
-            if (!(hp == hp)) continue;
+            std::memcpy(&r.hp, hpv.data() + row * 4, 4);
+            if (!(r.hp == r.hp)) continue;
 
-            float maxHp = -1.0f;
-            if (!mxv.empty()) std::memcpy(&maxHp, mxv.data() + row * 4, 4);
+            r.maxHp = -1.0f;
+            if (!mxv.empty()) std::memcpy(&r.maxHp, mxv.data() + row * 4, 4);
 
-            bool alive = (hp > 0.0f);
-            if (!alv.empty()) alive = alv[row] != 0;
+            r.alive = (r.hp > 0.0f);
+            if (!alv.empty()) r.alive = alv[row] != 0;
 
-            const float dx = pos[0] - cam[0], dy = pos[1] - cam[1], dz = pos[2] - cam[2];
-            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const float dx = r.pos[0] - cam[0], dy = r.pos[1] - cam[1], dz = r.pos[2] - cam[2];
+            r.dist = std::sqrt(dx * dx + dy * dy + dz * dz);
 
             ++g_stats.entsPlayers;
-
-            if (dist < 2.5f) { g_stats.selfTeam = team; continue; }   // 自己（第三人称 2.0m / 第一人称 1.4m）
-            if (dist > g_opt.maxPlayerDist) continue;
-            if (g_opt.skipDead && (!alive || hp <= 0.0f)) continue;
-            if (g_opt.teamMode == 1 && g_stats.selfTeam >= 0 && team == g_stats.selfTeam) continue;  // 只显示敌人
-            if (g_opt.teamMode == 2 && g_stats.selfTeam >= 0 && team != g_stats.selfTeam) continue;  // 只显示队友
-
-            float fx, fy, hx, hy;
-            if (!Project(pos[0], pos[1], pos[2], view, proj, w, h, fx, fy)) continue;
-            if (!Project(pos[0], pos[1] + kHeadHeight, pos[2], view, proj, w, h, hx, hy)) continue;
-
-            const float bh = fy - hy;
-            // 上限放到 4000：贴脸时框本来就很高，原来的 900 会让"离得近反而没有框"
-            if (bh < 8.0f || bh > 4000.0f) continue;
-            const float bw = bh * 0.5f;
-            if (fx < -bw || fx > (float)w + bw) continue;
-
-            Box b = {};
-            b.isPlayer = true;
-            b.x0 = fx - bw * 0.5f;
-            b.x1 = b.x0 + bw;
-            b.y0 = hy;
-            b.y1 = hy + bh;
-            b.dist = dist;
-            b.team = team;
-            b.hp = hp;
-            b.maxHp = maxHp;
-            b.dead = (!alive || hp <= 0.0f);
-            const bool labelOk = (g_opt.labelMaxDist <= 0.0f) || (dist <= g_opt.labelMaxDist);
-            if (g_opt.showDistance && labelOk)
-                std::snprintf(b.text, sizeof(b.text), "%dm", (int)(dist + 0.5f));
-            out.push_back(b);
-
-            aim::Candidate ac;
-            ac.hx = hx; ac.hy = hy;
-            ac.bx = fx; ac.by = fy - bh * 0.5f;
-            ac.dist = dist;
-            ac.team = team;
-            ac.dead = b.dead;
-            aimList.push_back(ac);
+            raw.push_back(r);
         }
+    }
+
+    // ---- 阶段 2：谁是"自己" ----
+    // 判据：离相机最近、且水平距离 < 2.5m。
+    // 第三人称相机挂在身后 2.0m（docs/33），第一人称视高 1.42m（docs/34），
+    // 两者水平偏移都小；用固定距离阈值会把"站得远一点的自己"漏过去（截图里 3m 的红框就是）。
+    int   selfIdx  = -1;
+    float bestDist = 1e9f;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const float hx = raw[i].pos[0] - cam[0];
+        const float hz = raw[i].pos[2] - cam[2];
+        if (std::sqrt(hx * hx + hz * hz) > 2.5f) continue;
+        if (raw[i].dist < bestDist) { bestDist = raw[i].dist; selfIdx = (int)i; }
+    }
+    g_stats.selfTeam = (selfIdx >= 0) ? raw[(size_t)selfIdx].team : -1;
+
+    // ---- 阶段 3：投影 + 过滤 + 出框 ----
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if ((int)i == selfIdx) continue;            // 自己永远不画，也不进自瞄候选
+        const Raw& r = raw[i];
+
+        if (r.dist > g_opt.maxPlayerDist) continue;
+        if (g_opt.skipDead && (!r.alive || r.hp <= 0.0f)) continue;
+        if (g_opt.teamMode == 1 && g_stats.selfTeam >= 0 && r.team == g_stats.selfTeam) continue;
+        if (g_opt.teamMode == 2 && g_stats.selfTeam >= 0 && r.team != g_stats.selfTeam) continue;
+
+        float fx, fy, hx, hy;
+        if (!Project(r.pos[0], r.pos[1], r.pos[2], view, proj, w, h, fx, fy)) continue;
+        if (!Project(r.pos[0], r.pos[1] + kHeadHeight, r.pos[2], view, proj, w, h, hx, hy)) continue;
+
+        const float bh = fy - hy;
+        if (bh < 8.0f || bh > 4000.0f) continue;
+        const float bw = bh * 0.5f;
+        if (fx < -bw || fx > (float)w + bw) continue;
+
+        Box b = {};
+        b.isPlayer = true;
+        b.x0 = fx - bw * 0.5f;
+        b.x1 = b.x0 + bw;
+        b.y0 = hy;
+        b.y1 = hy + bh;
+        b.dist = r.dist;
+        b.team = r.team;
+        b.hp = r.hp;
+        b.maxHp = r.maxHp;
+        b.dead = (!r.alive || r.hp <= 0.0f);
+        const bool labelOk = (g_opt.labelMaxDist <= 0.0f) || (r.dist <= g_opt.labelMaxDist);
+        if (g_opt.showDistance && labelOk)
+            std::snprintf(b.text, sizeof(b.text), "%dm", (int)(r.dist + 0.5f));
+        out.push_back(b);
+
+        aim::Candidate ac;
+        ac.hx = hx; ac.hy = hy;
+        ac.bx = fx; ac.by = fy - bh * 0.5f;
+        ac.dist = r.dist;
+        ac.team = r.team;
+        ac.dead = b.dead;
+        aimList.push_back(ac);
     }
 
     aim::SubmitFrame(aimList.empty() ? nullptr : aimList.data(), (int)aimList.size(),

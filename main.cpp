@@ -45,6 +45,7 @@ static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 // ---------------------------------------------------------------- 界面存图（F12）
 // 直接把 swapchain 回读成 PNG：不依赖窗口是否被遮挡，客户报问题时也能自己存图。
 static volatile LONG g_shotRequest = 0;
+static int g_shotFrames = -1;   // --shot：渲染 N 帧后存图并退出（自动化截图用）
 
 static int GetEncoderClsidPng(CLSID* out) {
     UINT num = 0, size = 0;
@@ -268,6 +269,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
         bool dumped = false;
         for (int i = 1; argv && i < argc; ++i) {
+            if (wcscmp(argv[i], L"--shot") == 0) g_shotFrames = 30;
             if (wcscmp(argv[i], L"--dump") == 0) {
                 const bool ok = esp::DumpStructure("esp-struct.txt");
                 OutputDebugStringA(ok ? "[dump] ok\n" : "[dump] failed\n");
@@ -434,6 +436,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         g_pSwapChain->Present(1, 0);
 
         // F12：把这一帧存成 PNG（exe 同目录 ui-shot.png）
+        if (g_shotFrames > 0 && --g_shotFrames == 0) {
+            wchar_t sp2[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, sp2, MAX_PATH);
+            wchar_t* sl2 = wcsrchr(sp2, L'\\');
+            if (sl2) sl2[1] = 0;
+            wcscat_s(sp2, MAX_PATH, L"ui-shot.png");
+            SaveBackbufferToPng(sp2);
+            PostQuitMessage(0);
+        }
         if (InterlockedExchange(&g_shotRequest, 0)) {
             wchar_t shot[MAX_PATH] = {};
             GetModuleFileNameW(nullptr, shot, MAX_PATH);
