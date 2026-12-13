@@ -22,7 +22,10 @@ struct Options {
 struct Stats {
     bool active   = false;
     int  archs    = 0;   // 命中的枪械 archetype 数
+    int  cols     = 0;   // 找到的 recoil/spread 列数
+    int  ticks    = 0;   // 已执行的补写轮数
     int  written  = 0;   // 上一轮写了多少个列值
+    int  reverted = 0;   // 写进去又被读回非 0 的次数（游戏在回写）
     int  recalled = 0;   // 记住了多少个原值
 };
 

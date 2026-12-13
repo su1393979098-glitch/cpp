@@ -43,6 +43,7 @@ struct Stats {
     bool  overlayReady = false;
     bool  attached     = false;
     bool  captureExcluded = false;   // 叠层窗口是否已从截屏里排除
+    int   captureErr   = 0;          // SetWindowDisplayAffinity 的 GetLastError
     int   archPlayers  = 0;
     int   archItems    = 0;
     int   entsPlayers  = 0;

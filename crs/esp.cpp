@@ -56,7 +56,7 @@ constexpr uint32_t H_LOOTED     = 0x0B6D1F77;
 constexpr uint32_t H_LOOT_TYPE  = 0x341CDB60;
 
 constexpr int      kMaxArch     = 1400;
-constexpr int      kMaxAdo      = 16384;
+constexpr int      kMaxAdo      = 65536;
 constexpr int      kMaxComps    = 32768;
 constexpr uint32_t kPosOffset   = 0x24;    // TMatrix 4x3：position 在 +36
 constexpr float    kHeadHeight  = 1.75f;   // 脚 → 头
@@ -350,11 +350,15 @@ bool OverlayCreate() {
 
     ShowWindow(g_ov.hwnd, SW_SHOWNOACTIVATE);
 
-    // 反截图：把自己这个叠层从捕获里排除（DWM / PrintWindow / 桌面复制都拿不到它）
+    // 反截图：把自己这个叠层从捕获里排除（DWM / PrintWindow / BitBlt / 桌面复制都拿不到它）
+    SetLastError(0);
     g_stats.captureExcluded = (SetWindowDisplayAffinity(g_ov.hwnd, WDA_EXCLUDEFROMCAPTURE) != FALSE);
     if (!g_stats.captureExcluded) {
+        g_stats.captureErr = (int)GetLastError();
         // 老系统退路：WDA_MONITOR 会让它在捕获里变成黑块
-        SetWindowDisplayAffinity(g_ov.hwnd, 0x00000001);
+        if (SetWindowDisplayAffinity(g_ov.hwnd, 0x00000001)) g_stats.captureExcluded = true;
+    } else {
+        g_stats.captureErr = 0;
     }
 
     g_ov.penMate     = new Pen(Color(235, 90, 235, 120), 1.8f);
@@ -826,6 +830,16 @@ void Loop() {
             OverlayHide();
             Sleep(30);
             continue;
+        }
+
+        // 每 5 秒重申一次"排除捕获"，防止被别的东西（主题切换/分辨率变更）重置
+        {
+            static uint64_t lastWda = 0;
+            const uint64_t nowW = GetTickCount64();
+            if (g_ov.hwnd && (nowW - lastWda) > 5000) {
+                lastWda = nowW;
+                g_stats.captureExcluded = (SetWindowDisplayAffinity(g_ov.hwnd, WDA_EXCLUDEFROMCAPTURE) != FALSE);
+            }
         }
 
         if (!g_opt.enabled && !g_opt.preview) {

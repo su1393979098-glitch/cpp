@@ -374,20 +374,27 @@ void DrawPanel(crs::Instakill& ik) {
         if (wch) weapon::SetOptions(wo);
 
         const weapon::Stats ws = weapon::GetStats();
-        char wb[160];
+        char wb[200];
         Row("状态", ws.active ? "补写中（每 400ms 一次）" : "关闭",
             ws.active ? Theme::Success : Theme::TextDim);
-        std::snprintf(wb, sizeof(wb), "枪械 arch %d ｜ 上轮写入 %d ｜ 已记原值 %d",
-                      ws.archs, ws.written, ws.recalled);
-        Row("统计", wb, Theme::TextDim);
+        std::snprintf(wb, sizeof(wb), "arch %d ｜ 列 %d ｜ 轮 %d", ws.archs, ws.cols, ws.ticks);
+        Row("扫描", wb, Theme::TextDim);
+        std::snprintf(wb, sizeof(wb), "上轮写入 %d ｜ 被回写 %d ｜ 已记原值 %d",
+                      ws.written, ws.reverted, ws.recalled);
+        Row("写入", wb, (ws.archs == 0 || ws.written == 0) ? Theme::Warning : Theme::TextDim);
     }
 
     // ---------------- 反截图 ----------------
     SectionTitle("反截图");
     {
         const esp::Stats es = esp::GetStats();
-        Row("叠层排除捕获", es.captureExcluded ? "已启用（WDA_EXCLUDEFROMCAPTURE）" : "未生效",
-            es.captureExcluded ? Theme::Success : Theme::Warning);
+        if (es.captureExcluded) {
+            Row("叠层排除捕获", "已启用（WDA_EXCLUDEFROMCAPTURE）", Theme::Success);
+        } else {
+            char cb[96];
+            std::snprintf(cb, sizeof(cb), "未生效（GetLastError=%d）", es.captureErr);
+            Row("叠层排除捕获", cb, Theme::Warning);
+        }
         Row("控制台窗口", "已请求排除（Win10 2004+ 生效）", Theme::TextDim);
         if (ImGui::Button("立即隐身 5 秒  (F10)", ImVec2(210, 28))) esp::PanicHide(5.0f);
         ImGui::SameLine();

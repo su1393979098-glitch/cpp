@@ -28,7 +28,9 @@ constexpr uint32_t H_RECOIL  = 0x6695537D;   // gun__recoilAmount  (float)
 constexpr uint32_t H_SPREAD  = 0xB298A258;   // gun__spreadMult    (float)
 
 constexpr int      kMaxArch   = 1400;
-constexpr int      kMaxAdo    = 16384;
+// ado 是全 archetype 累加的列索引，枪械这类"后出现"的组件 ado 可能上万；
+// 之前 16384 会把它截断，导致一个列都找不到 —— 这是无后坐力失效的头号嫌疑。
+constexpr int      kMaxAdo    = 65536;
 constexpr int      kMaxComps  = 32768;
 constexpr uint64_t kTickMs    = 400;    // 补写周期（CE 脚本同款）
 constexpr uint64_t kRescanMs  = 2000;   // archetype 缓存重建周期
@@ -61,6 +63,7 @@ bool ReadBlock(uint64_t a, void* dst, size_t n) {
 bool ScanCache(uint64_t base) {
     g_cache.clear();
     g_cacheBase = base;
+    int colsFound = 0;
 
     const uint64_t em = base + RVA_EM;
 
@@ -89,9 +92,10 @@ bool ScanCache(uint64_t base) {
     if (maxAdo == 0) return false;
     const uint32_t adoSpan = (maxAdo < (uint32_t)kMaxAdo) ? maxAdo : (uint32_t)kMaxAdo;
 
-    std::vector<unsigned char> ci((size_t)adoSpan * 2), st((size_t)adoSpan * 2);
+    std::vector<unsigned char> ci((size_t)adoSpan * 2), st((size_t)adoSpan * 2), sz((size_t)adoSpan * 2);
     if (!ReadBlock(compIdxT, ci.data(), ci.size())) return false;
     if (!ReadBlock(strideT,  st.data(), st.size())) return false;
+    if (!ReadBlock(sizeT,    sz.data(), sz.size())) return false;
 
     const uint32_t compSpan = (numComps < (uint32_t)kMaxComps) ? numComps : (uint32_t)kMaxComps;
     std::vector<uint32_t> hashes(compSpan);
@@ -105,7 +109,8 @@ bool ScanCache(uint64_t base) {
         std::memcpy(&capBits, desc.data() + (size_t)arch * 32 + 12, 4);
 
         if (block < 0x1000000000ULL || block > 0x7FFF00000000ULL) continue;
-        if (count == 0 || count > 256 || capBits > 20) continue;
+        // 上限放宽到 2048：全场武器可能全在同一个 archetype 里（64 人局 × 多把枪）
+        if (count == 0 || count > 2048 || capBits > 20) continue;
 
         uint32_t ado = 0, adoNext = 0;
         std::memcpy(&ado, offs.data() + (size_t)arch * 4, 4);
@@ -122,21 +127,26 @@ bool ScanCache(uint64_t base) {
         for (int c = 0; c < ncol; ++c) {
             const uint32_t idx = ado + (uint32_t)c;
             if (idx >= adoSpan) break;
-            uint16_t compIdx = 0, stride = 0;
+            uint16_t compIdx = 0, stride = 0, size = 0;
             std::memcpy(&compIdx, ci.data() + (size_t)idx * 2, 2);
             std::memcpy(&stride,  st.data() + (size_t)idx * 2, 2);
+            std::memcpy(&size,    sz.data() + (size_t)idx * 2, 2);
             if (compIdx >= compSpan) continue;
+            if (size != 4) continue;                     // CE 脚本也只认 4 字节列
             const uint32_t h = hashes[compIdx];
             if (h == H_RECOIL)      g.recoilStride = (int)stride;
             else if (h == H_SPREAD) g.spreadStride = (int)stride;
         }
 
         if (g.recoilStride >= 0 || g.spreadStride >= 0) {
+            if (g.recoilStride >= 0) ++colsFound;
+            if (g.spreadStride >= 0) ++colsFound;
             g_cache.push_back(g);
         }
     }
 
     g_stats.archs = (int)g_cache.size();
+    g_stats.cols = colsFound;
     return true;
 }
 
@@ -144,13 +154,21 @@ bool ScanCache(uint64_t base) {
 bool ZeroAt(uint64_t addr) {
     float cur = 1.0f;
     if (!ReadBlock(addr, &cur, 4)) return false;
-    if (cur == 0.0f) return false;                 // 已经是 0，不用管
+    if (cur == 0.0f) return false;                     // 已经是 0，不用管
 
     const auto it = g_recall.find(addr);
-    if (it == g_recall.end()) g_recall[addr] = cur;   // 第一次碰它，记住原值
+    if (it == g_recall.end()) g_recall[addr] = cur;    // 第一次碰它，记住原值
 
     const float zero = 0.0f;
-    return phys::Write(addr, &zero, 4) ? true : false;
+    if (!phys::Write(addr, &zero, 4)) return false;
+
+    // 写完立刻读回：如果还是非 0，说明游戏当场又写回去了
+    float check = 1.0f;
+    if (ReadBlock(addr, &check, 4) && check != 0.0f) {
+        ++g_stats.reverted;
+        return false;
+    }
+    return true;
 }
 
 void RestoreLocked() {
@@ -215,6 +233,7 @@ void Tick() {
 
     if ((now - g_lastTick) < kTickMs) return;
     g_lastTick = now;
+    g_stats.reverted = 0;
 
     int written = 0;
     const float zero = 0.0f;
@@ -238,6 +257,7 @@ void Tick() {
 
     g_stats.written = written;
     g_stats.recalled = (int)g_recall.size();
+    g_stats.ticks += 1;
     g_stats.active = true;
 }
 
