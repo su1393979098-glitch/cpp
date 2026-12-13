@@ -47,11 +47,13 @@ inline void TextAt(ImVec2 pos, ImU32 col, const char* text) {
 }
 inline void TextAt(ImFont* font, ImVec2 pos, ImU32 col, const char* text) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddText(font, font ? font->LegacySize : ImGui::GetFontSize(), pos, col, text);
+    if (!font) font = ImGui::GetFont();
+    dl->AddText(font, font ? font->FontSize : ImGui::GetFontSize(), pos, col, text);
 }
 inline void TextAtCenter(ImFont* font, ImVec2 center, ImU32 col, const char* text) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float fs = font ? font->LegacySize : ImGui::GetFontSize();
+    if (!font) font = ImGui::GetFont();
+    const float fs = font ? font->FontSize : ImGui::GetFontSize();
     const ImVec2 sz = font ? font->CalcTextSizeA(fs, FLT_MAX, 0.f, text) : ImGui::CalcTextSize(text);
     dl->AddText(font, fs, ImVec2(center.x - sz.x * 0.5f, center.y - sz.y * 0.5f), col, text);
 }
@@ -109,7 +111,7 @@ inline bool ToggleSwitch(const char* id, bool* v, float w = 54.0f, float h = 30.
 
 // ---------------------------------------------------------------- 状态胶囊
 inline ImVec2 PillSize(const char* label, const char* value, ImFont* f) {
-    const float fs = f ? f->LegacySize : ImGui::GetFontSize();
+    const float fs = f ? f->FontSize : ImGui::GetFontSize();
     const float tw = (f ? f->CalcTextSizeA(fs, FLT_MAX, 0, label).x : ImGui::CalcTextSize(label).x) +
                      (f ? f->CalcTextSizeA(fs, FLT_MAX, 0, value).x : ImGui::CalcTextSize(value).x);
     return ImVec2(tw + 46.0f, 34.0f);
@@ -125,7 +127,7 @@ inline void Pill(ImVec2 p, ImU32 dotColor, const char* label, const char* value,
     dl->AddCircleFilled(c, 7.0f, A(dotColor, 0.18f), 20);
     dl->AddCircleFilled(c, 3.5f, dotColor, 16);
 
-    const float fs = f ? f->LegacySize : ImGui::GetFontSize();
+    const float fs = f ? f->FontSize : ImGui::GetFontSize();
     ImVec2 tp(p.x + 26.0f, p.y + (sz.y - fs) * 0.5f);
     dl->AddText(f, fs, tp, Theme::TextDim, label);
     tp.x += (f ? f->CalcTextSizeA(fs, FLT_MAX, 0, label).x : ImGui::CalcTextSize(label).x) + 6.0f;
