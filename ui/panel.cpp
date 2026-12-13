@@ -288,8 +288,14 @@ void DrawPanel(crs::Instakill& ik) {
         if (ImGui::Checkbox("跳过尸体", &o.skipDead)) changed = true;
         ImGui::SameLine();
         if (ImGui::Checkbox("只画地面物品", &o.itemsOnGround)) changed = true;
+
+        ImGui::TextUnformatted("队伍");
         ImGui::SameLine();
-        if (ImGui::Checkbox("显示队友", &o.drawTeammates)) changed = true;
+        if (ImGui::RadioButton("全部", &o.teamMode, 0)) changed = true;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("只敌人", &o.teamMode, 1)) changed = true;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("只队友", &o.teamMode, 2)) changed = true;
 
         // ---- 物品分类 ----
         ImGui::Dummy(ImVec2(0, 2));
@@ -351,8 +357,18 @@ void DrawPanel(crs::Instakill& ik) {
         std::snprintf(buf, sizeof(buf), "人物 %d 个 / 物品 %d 个", s.drawnPlayers, s.drawnItems);
         Row("已画", buf, Theme::Text);
 
-        std::snprintf(buf, sizeof(buf), "人物 arch %d / 物品 arch %d", s.archPlayers, s.archItems);
+        std::snprintf(buf, sizeof(buf), "人物 arch %d / 物品 arch %d / 列总数 %u%s",
+                      s.archPlayers, s.archItems, s.maxAdo, s.truncated ? "（超读窗）" : "");
         Row("archetype", buf, Theme::TextDim);
+
+        if (ImGui::Button("导出结构（esp-struct.txt）", ImVec2(230, 26))) {
+            const bool ok = esp::DumpStructure("esp-struct.txt");
+            ik.Log(ok ? "结构已导出：程序同目录的 esp-struct.txt" : "结构导出失败（未附加？）");
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, V4(Theme::TextFaint));
+        ImGui::TextUnformatted("（对局里点一次，把文件发我）");
+        ImGui::PopStyleColor();
 
         std::snprintf(buf, sizeof(buf), "%d（自己队伍 %d）", s.entsPlayers, s.selfTeam);
         Row("人物实体", buf, Theme::TextDim);

@@ -56,7 +56,9 @@ constexpr uint32_t H_LOOTED     = 0x0B6D1F77;
 constexpr uint32_t H_LOOT_TYPE  = 0x341CDB60;
 
 constexpr int      kMaxArch     = 1400;
-constexpr int      kMaxAdo      = 65536;
+// docs/34：真实对局里 48 个 archetype 各 1500~1610 列 → 全表 ado 十万级。
+// 训练场 ado 小，所以"训练场能出框、对局里什么都找不到"就是这个窗口太小导致的。
+constexpr uint32_t kAdoCap      = 400000;
 constexpr int      kMaxComps    = 32768;
 constexpr uint32_t kPosOffset   = 0x24;    // TMatrix 4x3：position 在 +36
 constexpr float    kHeadHeight  = 1.75f;   // 脚 → 头
@@ -187,7 +189,9 @@ bool BuildCache(uint64_t base) {
         if (v > maxAdo && v < 0xFFFFFF00u) maxAdo = v;
     }
     if (maxAdo == 0) return false;
-    const uint32_t adoSpan = (maxAdo < (uint32_t)kMaxAdo) ? maxAdo : (uint32_t)kMaxAdo;
+    const uint32_t adoSpan = (maxAdo < kAdoCap) ? maxAdo : kAdoCap;
+    g_stats.maxAdo = maxAdo;
+    g_stats.truncated = (maxAdo > kAdoCap);
 
     std::vector<unsigned char> ci((size_t)adoSpan * 2), st((size_t)adoSpan * 2), sz((size_t)adoSpan * 2);
     if (!ReadBlock(compIdxT, ci.data(), ci.size())) return false;
@@ -656,10 +660,11 @@ void CollectPlayers(const Mat4& view, const Mat4& proj, int w, int h,
 
             ++g_stats.entsPlayers;
 
-            if (dist < 3.5f) { g_stats.selfTeam = team; continue; }   // 自己
+            if (dist < 2.5f) { g_stats.selfTeam = team; continue; }   // 自己（第三人称 2.0m / 第一人称 1.4m）
             if (dist > g_opt.maxPlayerDist) continue;
             if (g_opt.skipDead && (!alive || hp <= 0.0f)) continue;
-            if (!g_opt.drawTeammates && g_stats.selfTeam >= 0 && team == g_stats.selfTeam) continue;
+            if (g_opt.teamMode == 1 && g_stats.selfTeam >= 0 && team == g_stats.selfTeam) continue;  // 只显示敌人
+            if (g_opt.teamMode == 2 && g_stats.selfTeam >= 0 && team != g_stats.selfTeam) continue;  // 只显示队友
 
             float fx, fy, hx, hy;
             if (!Project(pos[0], pos[1], pos[2], view, proj, w, h, fx, fy)) continue;
@@ -996,5 +1001,141 @@ void PanicHide(float seconds) {
 }
 
 bool PanicActive() { return GetTickCount64() < g_panicUntil.load(); }
+
+// ---------------------------------------------------------------- 结构导出
+// 一次性把当前 ECS 结构写成文本：不扫未知内存，只按已知锚点逐 archetype 读它自己的切片。
+bool DumpStructure(const char* path) {
+    if (!path || !*path) return false;
+    if (!phys::Attached() && !phys::EnsureAttached(kExe)) return false;
+    const uint64_t base = phys::Base();
+    if (!base) return false;
+
+    FILE* f = nullptr;
+    if (fopen_s(&f, path, "wb") != 0 || !f) return false;
+
+    const uint64_t em = base + RVA_EM;
+    uint64_t archDesc = 0, archOff = 0, compIdxT = 0, strideT = 0, sizeT = 0, hashesT = 0;
+    uint32_t numComps = 0;
+    ReadBlock(em + 0x178, &archDesc, 8); ReadBlock(em + 0x180, &archOff, 8);
+    ReadBlock(em + 0x200, &compIdxT, 8); ReadBlock(em + 0x208, &strideT, 8);
+    ReadBlock(em + 0x210, &sizeT, 8);    ReadBlock(em + 0x2F8, &hashesT, 8);
+    ReadBlock(em + 0x320, &numComps, 4);
+
+    fprintf(f, "crsed esp structure dump\n");
+    fprintf(f, "base=0x%llX em=0x%llX\n", (unsigned long long)base, (unsigned long long)em);
+    fprintf(f, "archDesc=0x%llX archOff=0x%llX compIdx=0x%llX stride=0x%llX size=0x%llX hashes=0x%llX numComps=%u\n",
+            (unsigned long long)archDesc, (unsigned long long)archOff, (unsigned long long)compIdxT,
+            (unsigned long long)strideT, (unsigned long long)sizeT, (unsigned long long)hashesT, numComps);
+
+    if (!archDesc || !archOff || !compIdxT || !strideT || !sizeT || !hashesT || numComps == 0 || numComps > 60000) {
+        fprintf(f, "bad anchors\n");
+        fclose(f);
+        return true;
+    }
+
+    unsigned char camBuf[64] = {};
+    float cam[3] = { 0, 0, 0 };
+    ReadBlock(base + RVA_CAMPOS, cam, 12);
+
+    std::vector<unsigned char> desc((size_t)kMaxArch * 32), offs((size_t)(kMaxArch + 1) * 4);
+    if (!ReadBlock(archDesc, desc.data(), desc.size()) || !ReadBlock(archOff, offs.data(), offs.size())) {
+        fprintf(f, "read desc/offs failed\n");
+        fclose(f);
+        return true;
+    }
+
+    const uint32_t compSpan = (numComps < (uint32_t)kMaxComps) ? numComps : (uint32_t)kMaxComps;
+    std::vector<uint32_t> hashes(compSpan);
+    if (!ReadBlock(hashesT, hashes.data(), (size_t)compSpan * 4)) {
+        fprintf(f, "read hashes failed\n");
+        fclose(f);
+        return true;
+    }
+
+    int total = 0, withTf = 0, players = 0, items = 0, big = 0;
+    for (int arch = 0; arch < kMaxArch; ++arch) {
+        uint64_t block = 0;
+        uint32_t count = 0, capBits = 0;
+        std::memcpy(&block, desc.data() + (size_t)arch * 32, 8);
+        std::memcpy(&count, desc.data() + (size_t)arch * 32 + 8, 4);
+        std::memcpy(&capBits, desc.data() + (size_t)arch * 32 + 12, 4);
+        if (block < 0x1000000000ULL || block > 0x7FFF00000000ULL) continue;
+        if (count == 0 || capBits > 20) continue;
+
+        uint32_t ado = 0, adoNext = 0;
+        std::memcpy(&ado, offs.data() + (size_t)arch * 4, 4);
+        std::memcpy(&adoNext, offs.data() + (size_t)arch * 4 + 4, 4);
+        if (adoNext <= ado) continue;
+        const int ncol = (int)(adoNext - ado);
+        if (ncol <= 1 || ncol > 4000) continue;
+        ++total;
+        if (ncol >= 800) ++big;
+
+        // 只读这个 archetype 自己的切片（不扫内存、不逐个试值）
+        std::vector<unsigned char> ci((size_t)ncol * 2), st((size_t)ncol * 2), sz((size_t)ncol * 2);
+        if (!ReadBlock(compIdxT + (uint64_t)ado * 2, ci.data(), ci.size())) continue;
+        if (!ReadBlock(strideT  + (uint64_t)ado * 2, st.data(), st.size())) continue;
+        if (!ReadBlock(sizeT    + (uint64_t)ado * 2, sz.data(), sz.size())) continue;
+
+        int cTf = -1, cTeam = -1, cHp = -1, cMax = -1, cAlive = -1, cName = -1, cLoot = -1;
+        uint32_t sTf = 0, sTeam = 0, sHp = 0;
+        for (int c = 0; c < ncol; ++c) {
+            uint16_t compIdx = 0, stride = 0, size = 0;
+            std::memcpy(&compIdx, ci.data() + (size_t)c * 2, 2);
+            std::memcpy(&stride,  st.data() + (size_t)c * 2, 2);
+            std::memcpy(&size,    sz.data() + (size_t)c * 2, 2);
+            if (compIdx >= compSpan) continue;
+            const uint32_t h = hashes[compIdx];
+            if (h == H_TRANSFORM && size == 48) { cTf = c; sTf = stride; }
+            else if (h == H_TEAM)  { cTeam = c; sTeam = stride; }
+            else if (h == H_HP)    { cHp = c; sHp = stride; }
+            else if (h == H_MAXHP) { cMax = c; }
+            else if (h == H_ALIVE) { cAlive = c; }
+            else if (h == H_ITEM_NAME && size == 24) { cName = c; }
+            else if (h == H_LOOT_TYPE) { cLoot = c; }
+        }
+        if (cTf >= 0) ++withTf;
+
+        const bool isPlayer = (cTf >= 0 && cTeam >= 0 && cHp >= 0);
+        const bool isItem = (cTf >= 0 && cName >= 0);
+        if (isPlayer) ++players;
+        if (isItem) ++items;
+
+        if (!isPlayer && !isItem && ncol < 800) continue;   // 只打有意义的
+
+        fprintf(f, "\n[arch %d] count=%u cap=%u ncol=%d block=0x%llX%s%s%s\n",
+                arch, count, 1u << capBits, ncol, (unsigned long long)block,
+                isPlayer ? " PLAYER" : "", isItem ? " ITEM" : "", (ncol >= 800) ? " BIG" : "");
+        fprintf(f, "   cols: transform=%d team=%d hp=%d maxHp=%d alive=%d itemName=%d lootType=%d\n",
+                cTf, cTeam, cHp, cMax, cAlive, cName, cLoot);
+
+        if (isPlayer) {
+            const uint64_t cap = 1ull << capBits;
+            std::vector<unsigned char> tf((size_t)count * 48), tm((size_t)count * 4), hpv((size_t)count * 4);
+            if (ReadBlock(block + (uint64_t)sTf * cap, tf.data(), tf.size()) &&
+                ReadBlock(block + (uint64_t)sTeam * cap, tm.data(), tm.size()) &&
+                ReadBlock(block + (uint64_t)sHp * cap, hpv.data(), hpv.size())) {
+                const uint32_t show = (count > 8) ? 8 : count;
+                for (uint32_t row = 0; row < show; ++row) {
+                    float pos[3];
+                    std::memcpy(pos, tf.data() + (size_t)row * 48 + kPosOffset, 12);
+                    int team = 0; float hp = 0.0f;
+                    std::memcpy(&team, tm.data() + (size_t)row * 4, 4);
+                    std::memcpy(&hp, hpv.data() + (size_t)row * 4, 4);
+                    const float dx = pos[0] - cam[0], dy = pos[1] - cam[1], dz = pos[2] - cam[2];
+                    fprintf(f, "   row %u: pos=(%.2f, %.2f, %.2f) dist=%.2f team=%d hp=%.1f\n",
+                            row, pos[0], pos[1], pos[2], std::sqrt(dx*dx + dy*dy + dz*dz), team, hp);
+                }
+            } else {
+                fprintf(f, "   (read rows failed)\n");
+            }
+        }
+    }
+
+    fprintf(f, "\nsummary: archetypes=%d withTransform=%d players=%d items=%d big(ncol>=800)=%d\n",
+            total, withTf, players, items, big);
+    fclose(f);
+    return true;
+}
 
 } // namespace esp

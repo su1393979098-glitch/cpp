@@ -28,9 +28,9 @@ constexpr uint32_t H_RECOIL  = 0x6695537D;   // gun__recoilAmount  (float)
 constexpr uint32_t H_SPREAD  = 0xB298A258;   // gun__spreadMult    (float)
 
 constexpr int      kMaxArch   = 1400;
-// ado 是全 archetype 累加的列索引，枪械这类"后出现"的组件 ado 可能上万；
-// 之前 16384 会把它截断，导致一个列都找不到 —— 这是无后坐力失效的头号嫌疑。
-constexpr int      kMaxAdo    = 65536;
+// ado 是跨全部 archetype 累加的列索引。docs/34 实测：真实对局里有 48 个 archetype
+// 各自 1500~1610 列 → 全表 ado 是十万级，小窗口会整片漏掉（训练场 ado 小，所以看不出问题）。
+constexpr uint32_t kAdoCap   = 400000;   // 400k × 2B = 800KB，单次读仍在 1MB 上限内
 constexpr int      kMaxComps  = 32768;
 constexpr uint64_t kTickMs    = 400;    // 补写周期（CE 脚本同款）
 constexpr uint64_t kRescanMs  = 2000;   // archetype 缓存重建周期
@@ -90,7 +90,8 @@ bool ScanCache(uint64_t base) {
         if (v > maxAdo && v < 0xFFFFFF00u) maxAdo = v;
     }
     if (maxAdo == 0) return false;
-    const uint32_t adoSpan = (maxAdo < (uint32_t)kMaxAdo) ? maxAdo : (uint32_t)kMaxAdo;
+    const uint32_t adoSpan = (maxAdo < kAdoCap) ? maxAdo : kAdoCap;
+    if (maxAdo > kAdoCap) g_stats.truncated = 1;
 
     std::vector<unsigned char> ci((size_t)adoSpan * 2), st((size_t)adoSpan * 2), sz((size_t)adoSpan * 2);
     if (!ReadBlock(compIdxT, ci.data(), ci.size())) return false;
@@ -147,6 +148,7 @@ bool ScanCache(uint64_t base) {
 
     g_stats.archs = (int)g_cache.size();
     g_stats.cols = colsFound;
+    g_stats.maxAdo = maxAdo;
     return true;
 }
 

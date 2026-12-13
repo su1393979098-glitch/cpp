@@ -29,7 +29,7 @@ struct Options {
     bool  skipDead      = true;
     bool  itemsOnGround = true;    // 只画掉在地上的
     bool  itemsVisible  = true;    // item__visible != 0
-    bool  drawTeammates = true;
+    int   teamMode      = 0;       // 0=全部显示 1=只显示敌人 2=只显示队友
     float maxPlayerDist = 400.0f;
     float maxItemDist   = 150.0f;
     uint32_t itemCats   = 0x7Fu;   // 物品分类位（见 crs/itemdb.h 的 Category）
@@ -52,8 +52,14 @@ struct Stats {
     int   selfTeam     = -1;
     float camX = 0.0f, camY = 0.0f, camZ = 0.0f;
     float fps  = 0.0f;
+    unsigned maxAdo = 0;         // 全表列索引总数（真实对局十万级）
+    bool     truncated = false;  // 超出读窗（正常不该发生）
     char  note[192] = { 0 };
 };
+
+// 把当前 ECS 结构导出成文本：archetype 列表、命中的组件列、每行 team/hp/距离。
+// 用来实测"对局里到底有没有玩家 archetype"，不需要 CE。
+bool DumpStructure(const char* path);
 
 void Start();                 // 起线程 + 建叠层窗口（幂等）
 void Stop();                  // 停线程 + 销毁窗口

@@ -27,6 +27,8 @@ struct Stats {
     int  written  = 0;   // 上一轮写了多少个列值
     int  reverted = 0;   // 写进去又被读回非 0 的次数（游戏在回写）
     int  recalled = 0;   // 记住了多少个原值
+    unsigned maxAdo = 0; // 全表列索引总数（真实对局十万级，训练场很小）
+    bool truncated  = false;
 };
 
 void SetOptions(const Options& o);
