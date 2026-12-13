@@ -38,6 +38,11 @@ bool Install();     // 建/更新服务 → 启动 → 打开设备（可重复�
 bool Uninstall();   // 关设备句柄 → 停服务 → 删服务
 bool Restart();     // Uninstall + Install
 
+// 清理历史残留：把所有"ImagePath 指向我们驱动文件、但服务名不是 CrsedRw"的服务删掉
+// （旧版每次启动会随机建 CrsedRwXXXX，换机器/换版本可能留下）
+// 返回删除个数，-1 表示枚举失败
+int CleanupStale();
+
 // ---------------------------------------------------------------- 读写
 bool EnsureReady();                 // 打不开就自动 Install() 一次
 bool Ready();

@@ -761,4 +761,41 @@ void Shutdown() {
     g_ready = false;
 }
 
+// ---------------------------------------------------------------- 历史 gdrv 服务
+// 早期是手工 `sc create gdrv` 装的（指向 tools/bin/gdrv64.sys）。
+// 现在主通道是我们自己的驱动；删掉这个服务只是减少一个"内核里不该有的第三方驱动"，
+// 真需要兜底时 InstallFromBlob() 会用内嵌 blob 重装一次，退出自动删。
+bool LegacyServicePresent() {
+    SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) return false;
+    SC_HANDLE svc = OpenServiceA(scm, "gdrv", SERVICE_QUERY_STATUS);
+    const bool present = (svc != nullptr);
+    if (svc) CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    return present;
+}
+
+bool RemoveLegacyService() {
+    SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
+    if (!scm) return false;
+    SC_HANDLE svc = OpenServiceA(scm, "gdrv", SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
+    if (!svc) {
+        const DWORD e = GetLastError();
+        CloseServiceHandle(scm);
+        return (e == ERROR_SERVICE_DOES_NOT_EXIST);
+    }
+    SERVICE_STATUS st{};
+    ControlService(svc, SERVICE_CONTROL_STOP, &st);
+    for (int i = 0; i < 20; ++i) {
+        SERVICE_STATUS s2{};
+        if (!QueryServiceStatus(svc, &s2)) break;
+        if (s2.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    }
+    const bool ok = (DeleteService(svc) != FALSE) || GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE;
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    return ok;
+}
+
 } // namespace gdrv

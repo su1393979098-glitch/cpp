@@ -312,6 +312,21 @@ void DrawPanel(crs::Instakill& ik) {
             if (crsd::Restart()) ik.Log("驱动已重启：%s", crsd::LastError());
             else                 ik.Log("驱动重启失败：%s", crsd::LastError());
         }
+
+        // ---- 清理历史残留 ----
+        const bool gdrvPresent = gdrv::LegacyServicePresent();
+        Row("gdrv 兜底驱动", gdrvPresent ? "存在（早期手工装的，可清）" : "无",
+            gdrvPresent ? Theme::Warning : Theme::TextDim);
+
+        if (ImGui::Button("清理残留服务", ImVec2(150, 28))) {
+            crsd::CleanupStale();
+            ik.Log("%s", crsd::LastError());
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("清理 gdrv（可再重建）", ImVec2(190, 28))) {
+            if (gdrv::RemoveLegacyService()) ik.Log("已清理 gdrv 服务（真要兜底时会用内嵌 blob 重建）");
+            else                             ik.Log("清理 gdrv 失败");
+        }
     }
 
     // ---------------- ESP（人物 / 物品） ----------------

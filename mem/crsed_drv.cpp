@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace crsd {
@@ -329,6 +330,71 @@ bool Restart() {
     Uninstall();
     Sleep(300);
     return Install();
+}
+
+namespace {
+// 停掉并删除一个服务（按名字）
+bool DeleteServiceByName(const char* name) {
+    SC_HANDLE scm = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
+    if (!scm) return false;
+    SC_HANDLE svc = OpenServiceA(scm, name, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
+    if (!svc) {
+        const DWORD e = GetLastError();
+        CloseServiceHandle(scm);
+        return (e == ERROR_SERVICE_DOES_NOT_EXIST);   // 本来就没有 = 目的已达成
+    }
+    SERVICE_STATUS st = {};
+    ControlService(svc, SERVICE_CONTROL_STOP, &st);
+    for (int i = 0; i < 20; ++i) {
+        SERVICE_STATUS s2 = {};
+        if (!QueryServiceStatus(svc, &s2)) break;
+        if (s2.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    }
+    const bool ok = (DeleteService(svc) != FALSE) || GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE;
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    return ok;
+}
+} // namespace
+
+int CleanupStale() {
+    HKEY root = nullptr;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services",
+                      0, KEY_READ, &root) != ERROR_SUCCESS) {
+        SetErr("打开 Services 注册表失败（err=%lu）", GetLastError());
+        return -1;
+    }
+
+    // 先收集，再删除（边枚举边删会让索引错位）
+    std::vector<std::string> stale;
+    for (DWORD idx = 0;; ++idx) {
+        char name[256] = {};
+        DWORD len = sizeof(name);
+        if (RegEnumKeyExA(root, idx, name, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        if (_stricmp(name, kServiceName) == 0) continue;
+
+        HKEY k = nullptr;
+        if (RegOpenKeyExA(root, name, 0, KEY_READ, &k) != ERROR_SUCCESS) continue;
+        char img[512] = {};
+        DWORD sz = sizeof(img), type = 0;
+        const bool got = (RegQueryValueExA(k, "ImagePath", nullptr, &type,
+                                          (LPBYTE)img, &sz) == ERROR_SUCCESS) && type == REG_SZ;
+        RegCloseKey(k);
+        if (!got) continue;
+
+        if (strstr(img, "crsed_rw") || strstr(img, "WinCacheMgr")) {
+            stale.push_back(name);
+        }
+    }
+    RegCloseKey(root);
+
+    int removed = 0;
+    for (size_t i = 0; i < stale.size(); ++i) {
+        if (DeleteServiceByName(stale[i].c_str())) ++removed;
+    }
+    SetErr("清理残留服务：扫描到 %d 个，删除 %d 个", (int)stale.size(), removed);
+    return removed;
 }
 
 bool EnsureReady() {

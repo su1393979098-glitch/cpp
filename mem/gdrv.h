@@ -56,6 +56,11 @@ bool WritePhys(uint64_t pa, const void* buf, size_t len);
 void Detach();
 void Shutdown();      // 释放中转页、停掉我们装的服务
 
+// 历史上手工装的 gdrv 服务（tools/bin/gdrv64.sys）。删掉不影响兜底：
+// 需要时会用内嵌 blob 重新装一次，退出时自动删。
+bool LegacyServicePresent();
+bool RemoveLegacyService();
+
 // 诊断信息（面板显示用）
 struct Info {
     bool     deviceOpen = false;
