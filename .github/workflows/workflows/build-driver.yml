@@ -1,0 +1,149 @@
+name: build-driver
+
+# 云上编内核驱动 + 生成测试证书 + 签名，产物：crsed_rw.sys / crsed_test.cer / crsed_test.pfx
+# 本机不需要装 WDK / VS。
+
+on:
+  workflow_dispatch: {}
+  push:
+    paths:
+      - 'driver/**'
+      - '.github/workflows/build-driver.yml'
+
+jobs:
+  driver:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate driver project
+        shell: pwsh
+        run: |
+          if (Test-Path 'driver\crsed_rw.vcxproj') { Add-Content $env:GITHUB_ENV 'DRV_DIR=driver' }
+          elseif (Test-Path 'crsed_rw.vcxproj') { Add-Content $env:GITHUB_ENV 'DRV_DIR=.' }
+          else { throw 'crsed_rw.vcxproj not found' }
+
+      - name: Build (WDK msbuild)
+        id: build
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $proj = Join-Path $env:DRV_DIR 'crsed_rw.vcxproj'
+          Write-Host "building $proj"
+          msbuild $proj /p:Configuration=Release /p:Platform=x64 /m /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed: $LASTEXITCODE" }
+
+      - name: Setup MSVC env (fallback)
+        if: steps.build.outcome == 'failure'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Fallback build (cl + link, no WDK project)
+        if: steps.build.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          if (-not (Test-Path $kits)) { throw "Windows Kits not found" }
+          $ver = Get-ChildItem "$kits\Include" -Directory | Sort-Object Name -Descending |
+                 Where-Object { Test-Path "$kits\Lib\$($_.Name)\km\x64\ntoskrnl.lib" } | Select-Object -First 1
+          if (-not $ver) { throw "WDK headers/libs not found under $kits" }
+          $inc = "$kits\Include\$($ver.Name)"
+          Write-Host "using WDK $($ver.Name)"
+          Push-Location $env:DRV_DIR
+          New-Item -ItemType Directory -Force -Path bin\Release | Out-Null
+          cl /nologo /c /O2 /GS- /Gs9999999 /Zl /D_WIN64 /DAMD64 /DNDEBUG /D_UNICODE /DUNICODE `
+             /I"$inc\km" /I"$inc\km\crt" /I"$inc\shared" crsed_rw.c /Fo:bin\Release\crsed_rw.obj
+          if ($LASTEXITCODE -ne 0) { throw "cl failed" }
+          link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /NODEFAULTLIB `
+             /LIBPATH:"$kits\Lib\$($ver.Name)\km\x64" `
+             /OUT:bin\Release\crsed_rw.sys bin\Release\crsed_rw.obj ntoskrnl.lib
+          if ($LASTEXITCODE -ne 0) { throw "link failed" }
+          Pop-Location
+
+      - name: Find built sys
+        shell: pwsh
+        run: |
+          $cands = @(
+            (Join-Path $env:DRV_DIR 'bin\Release\crsed_rw.sys'),
+            (Join-Path $env:DRV_DIR 'bin\crsed_rw.sys'),
+            (Join-Path $env:DRV_DIR 'x64\Release\crsed_rw.sys')
+          )
+          $sys = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $sys) { Get-ChildItem -Recurse -Filter crsed_rw.sys | ForEach-Object { $_.FullName }; throw "crsed_rw.sys not produced" }
+          Write-Host "sys = $sys"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item $sys 'out\crsed_rw.sys'
+          # 另存一份“签名前”的原始文件：这一份才是要发给代签方的
+          Copy-Item $sys 'out\crsed_rw_unsigned.sys'
+          Get-Item 'out\crsed_rw.sys' | Select-Object Name, Length
+
+      - name: Build blank_test.sys (unsigned, 给代签方做测试用)
+        shell: pwsh
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          if (-not (Test-Path $kits)) { throw "Windows Kits not found" }
+          $ver = Get-ChildItem "$kits\Include" -Directory | Sort-Object Name -Descending |
+                 Where-Object { Test-Path "$kits\Lib\$($_.Name)\km\x64\ntoskrnl.lib" } | Select-Object -First 1
+          if (-not $ver) { throw "WDK headers/libs not found" }
+          $inc = "$kits\Include\$($ver.Name)"
+          Push-Location $env:DRV_DIR
+          cl /nologo /c /O2 /GS- /Gs9999999 /Zl /D_WIN64 /DAMD64 /DNDEBUG /D_UNICODE /DUNICODE `
+             /I"$inc\km" /I"$inc\km\crt" /I"$inc\shared" blank_test.c /Fo:bin\Release\blank_test.obj
+          if ($LASTEXITCODE -ne 0) { throw "cl blank_test failed" }
+          link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /NODEFAULTLIB `
+             /LIBPATH:"$kits\Lib\$($ver.Name)\km\x64" `
+             /OUT:bin\Release\blank_test.sys bin\Release\blank_test.obj ntoskrnl.lib
+          if ($LASTEXITCODE -ne 0) { throw "link blank_test failed" }
+          Pop-Location
+          $outDir = Join-Path $env:GITHUB_WORKSPACE 'out'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $src = Join-Path $env:DRV_DIR 'bin\Release\blank_test.sys'
+          if (-not (Test-Path $src)) { throw "blank_test.sys not produced" }
+          Copy-Item $src (Join-Path $outDir 'blank_test_unsigned.sys')
+          $h = (Get-FileHash (Join-Path $outDir 'blank_test_unsigned.sys') -Algorithm SHA256).Hash
+          "blank_test_unsigned.sys SHA256 = $h" | Set-Content (Join-Path $outDir 'blank_test.sha256')
+          Write-Host "blank_test_unsigned.sys SHA256 = $h"
+
+      - name: Create test certificate
+        shell: pwsh
+        run: |
+          # 两个 EKU：代码签名 1.3.6.1.5.5.7.3.3 + 内核模式签名 1.3.6.1.4.1.311.61.1.1
+          $cert = New-SelfSignedCertificate `
+            -Subject "CN=CRSED RW Test Signing" `
+            -Type CodeSigningCert `
+            -KeyUsage DigitalSignature `
+            -KeyExportPolicy Exportable `
+            -KeyLength 2048 `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3,1.3.6.1.4.1.311.61.1.1") `
+            -NotAfter (Get-Date).AddYears(5)
+          Write-Host "thumbprint $($cert.Thumbprint)"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Export-Certificate -Cert $cert -FilePath out\crsed_test.cer | Out-Null
+          $pwd = ConvertTo-SecureString -String 'crsed' -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath out\crsed_test.pfx -Password $pwd | Out-Null
+
+      - name: Sign driver
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+                      Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $signtool) { throw "signtool not found" }
+          & $signtool.FullName sign /fd SHA256 /s My /n "CRSED RW Test Signing" /v out\crsed_rw.sys
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: crsed_rw-signed
+          path: |
+            out/crsed_rw.sys
+            out/crsed_rw_unsigned.sys
+            out/crsed_test.cer
+            out/crsed_test.pfx
+            out/blank_test_unsigned.sys
+            out/blank_test.sha256
+          if-no-files-found: error
