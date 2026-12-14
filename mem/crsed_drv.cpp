@@ -109,6 +109,26 @@ bool OpenAndProbe() {
     return true;
 }
 
+// 驱动被误删 / 只发了一个 exe 时，从内嵌资源释放 crsed_rw.sys 到 exe 同目录
+bool ExtractEmbeddedDriver(const char* exeDir) {
+    const HRSRC hr = FindResourceA(nullptr, MAKEINTRESOURCEA(101), RT_RCDATA);
+    if (!hr) return false;
+    const DWORD size = SizeofResource(nullptr, hr);
+    const HGLOBAL hg = LoadResource(nullptr, hr);
+    if (!hg || size == 0) return false;
+    const void* data = LockResource(hg);
+    if (!data) return false;
+
+    char out[MAX_PATH] = {};
+    _snprintf_s(out, sizeof(out), _TRUNCATE, "%scrsed_rw.sys", exeDir);
+    HANDLE f = CreateFileA(out, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    const BOOL ok = WriteFile(f, data, size, &wr, nullptr);
+    CloseHandle(f);
+    return ok && wr == size;
+}
+
 // exe 同目录（或上一级）找驱动文件：crsed_rw.sys 优先，其次 crsed_rw_signed.sys
 bool FindSysBesideExe() {
     g_sysPath[0] = 0;
@@ -119,6 +139,13 @@ bool FindSysBesideExe() {
     char* slash = strrchr(exePath, '\\');
     if (!slash) return false;
     slash[1] = 0;
+
+    // 磁盘上没有就先从内嵌资源释放（防杀软删文件 / 只发了一个 exe）
+    {
+        char chk[MAX_PATH] = {};
+        _snprintf_s(chk, sizeof(chk), _TRUNCATE, "%scrsed_rw.sys", exePath);
+        if (GetFileAttributesA(chk) == INVALID_FILE_ATTRIBUTES) ExtractEmbeddedDriver(exePath);
+    }
 
     char cand[MAX_PATH] = {};
     for (int i = 0; i < kSysCandidateCount; ++i) {

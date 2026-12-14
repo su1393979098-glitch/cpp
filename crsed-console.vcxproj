@@ -52,6 +52,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>false</GenerateDebugInformation>
+      <GenerateManifest>false</GenerateManifest>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalDependencies>d3d11.lib;dxgi.lib;advapi32.lib;gdiplus.lib;R3.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -71,6 +72,7 @@
     <ClCompile Include="crs\esp.cpp" />
     <ClCompile Include="crs\itemdb.cpp" />
     <ClCompile Include="crs\weapon.cpp" />
+    <ResourceCompile Include="app.rc" />
     <ClCompile Include="ui\panel.cpp" />
     <ClCompile Include="imgui\imgui.cpp" />
     <ClCompile Include="imgui\imgui_draw.cpp" />
